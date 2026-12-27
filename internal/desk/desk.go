@@ -313,16 +313,22 @@ func (d *desktop) releaseAll() {
 func (d *desktop) clipLoop() {
 	changed, stop := watchClipboard()
 	defer stop()
+	again := 0 // Mac 的程序先清空再写入，只有清空那一下算变化；刚好读到空的，要再读几次
 	for {
 		select {
 		case <-d.ctx.Done():
 			return
 		case <-time.After(600 * time.Millisecond):
 		}
-		if !changed() {
+		if changed() {
+			again = 3
+		}
+		if again == 0 {
 			continue
 		}
+		again--
 		if t := getClipboard(); t != "" {
+			again = 0
 			p := d.pasted.Swap(nil)
 			if p != nil && strings.ReplaceAll(*p, "\r", "") == strings.ReplaceAll(t, "\r", "") {
 				continue // 是操作者刚送来的，不用再送回去
@@ -331,6 +337,7 @@ func (d *desktop) clipLoop() {
 				d.json(map[string]any{"t": "clip", "s": t})
 			}
 		} else if b := getClipboardImage(); len(b) > 0 && len(b) < 8<<20 {
+			again = 0
 			d.json(map[string]any{"t": "cimg", "png": base64.StdEncoding.EncodeToString(b)})
 		}
 	}
