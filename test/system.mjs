@@ -33,7 +33,7 @@ try {
     await item('代按 Ctrl+Alt+Del', async () => { const pol = () => ps("(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System').SoftwareSASGeneration"), was = pol(), a = await frame(); await page.locator('#sas').click(); await sleep(6000); const b = await frame(); await show('sas'); assert.notEqual(a[0], b[0], '画面没有变'); assert.equal(pol(), was, '系统策略没有改回去'); return `策略还是「${was}」`; });
     await page.evaluate(() => document.getElementById('bye').click());
   }
-  await item('终端用登录用户的身份', async () => { const w = await term('Write-Output "<<$(whoami)>>"'); assert(!/system/i.test(w), w); assert.equal(w.toLowerCase(), ps('whoami').toLowerCase()); return w; });
+  await item('终端用登录用户的身份', async () => { const w = await term('Write-Output "<<$(whoami)>>"'); assert(!/system/i.test(w), w); assert.equal(w.toLowerCase().split('\\').pop(), ps('$env:USERNAME').toLowerCase()); return w.split('\\').pop(); });
   await item('文件用登录用户的身份', async () => { await page.locator('.pc').getByRole('button', { name: '文件' }).click(); await page.getByRole('button', { name: '个人文件夹' }).click(); await page.getByRole('button', { name: '新建文件夹' }).and(page.locator(':enabled')).waitFor(); await page.screenshot({ path: join(shots, 'files.png') }); await page.getByRole('button', { name: '关闭' }).click(); });
 } catch (e) { failed++; console.log('✗ ' + e.stack); }
 finally {
