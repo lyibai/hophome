@@ -51,9 +51,9 @@ If you cannot connect, run `hophome check`: it checks each step and says what is
 ## Status
 
 - Linux (X11) hosts work and are covered by automated tests. Wayland is not supported.
-- Windows hosts compile but have **not been tried on a real Windows computer**. The lock screen and administrator prompts cannot be controlled.
-- macOS 13+ hosts compile but have **not been tried on a real Mac**. The build is not signed by an Apple developer account, so macOS blocks it the first time.
-- The web page has been tested in Chromium only, including an emulated phone.
+- Windows hosts are run automatically on GitHub's Windows Server 2025 machines: screen, mouse, keyboard, clipboard, files, terminal, direct connection and starting in the background all work. They have **not been tried on a home Windows 10 or 11 computer**, and sound could not be tested because those machines have no audio device. The lock screen and administrator prompts cannot be controlled.
+- macOS 13+ hosts are run automatically on GitHub's macOS 15 (Apple silicon) machines, where the same things and sound work. The permission steps have **not been tried on an ordinary user's Mac**, and the Intel build has only been compiled. The build is not signed by an Apple developer account, so macOS blocks it the first time.
+- The web page is run in Chromium, Firefox and WebKit (Safari's engine), and on an emulated phone. Real iPhones, iPads and Android phones have not been tried.
 - Signed updates and the signed relay list work in tests, but there is no first release or public list yet.
 
 Licensed under [AGPL-3.0](LICENSE).

@@ -4,7 +4,7 @@
 
 [English](README.en.md) · [安全设计](docs/SECURITY.md) · [贡献一台中继](docs/RELAY.md) · [参与](CONTRIBUTING.md)
 
-> **现在是试用版。** 代码没有经过第三方安全审查，Windows 和 Mac 也还没有在真机上试过，请先用在不重要的电脑上。
+> **现在是试用版。** 代码没有经过第三方安全审查，也还没有人在自己家里的 Windows 和 Mac 上长期用过，请先用在不重要的电脑上。
 
 ![已配对的电脑列表](docs/list.png)
 
@@ -111,11 +111,12 @@ hophome install
 | | 状态 |
 |---|---|
 | 远程 Linux 电脑（X11） | 可用，自动测试覆盖。Wayland 还不支持 |
-| 远程 Windows 电脑 | 能编译，**还没有在真的 Windows 上试过**。锁屏和管理员确认窗口操作不了 |
-| 远程 Mac 电脑（macOS 13 起） | 能编译，**还没有在真的 Mac 上试过**。没有苹果的开发者签名，第一次打开会被系统拦住 |
-| 用浏览器操作 | 在 Chromium 上测过，包括模拟的手机触屏。Safari、Firefox 和真的 iPhone、iPad 还没试过 |
+| 远程 Windows 电脑 | 在 GitHub 的 Windows Server 2025 机器上自动试跑，下面列的都能用。**还没有在家用的 Windows 10、11 上试过**，声音也没测到，因为那台机器没有声卡。锁屏和管理员确认窗口操作不了 |
+| 远程 Mac 电脑（macOS 13 起） | 在 GitHub 的 macOS 15（Apple 芯片）机器上自动试跑，下面列的都能用。**还没有在普通用户的 Mac 上走过授权的步骤**，Intel 芯片的只编译过。没有苹果的开发者签名，第一次打开会被系统拦住 |
+| 用浏览器操作 | 在 Chromium、Firefox 和 WebKit（Safari 的内核）上自动试跑，手机触屏是模拟的。真的 iPhone、iPad 和安卓手机还没试过 |
 | 几台中继同时接着，坏一台自动换 | 可用，自动测试覆盖 |
-| 文件、终端、声音、临时帮忙、移除设备 | 可用，自动测试在 Linux 上覆盖 |
+| 画面、键鼠、剪贴板、文件、终端、直连、装好后自动运行 | 可用，三种系统都自动试跑 |
+| 声音、临时帮忙、移除设备 | 可用，自动测试在 Linux 上覆盖；Mac 上也收到了声音 |
 | 贡献中继的限额、签名的中继名单 | 可用；还没有公共名单 |
 | 带签名的更新 | 做好了；要等第一次正式发布才能用 |
 | 跨区域实测 | 还没做 |
@@ -133,6 +134,12 @@ go build -o /tmp/hophome ./cmd/hophome && node test/e2e.mjs /tmp/hophome
 ```
 
 最后一条会开两台真的中继、两台有虚拟屏幕的「电脑」和真的浏览器，从配对一直走到移除设备和临时帮忙。需要 Xvfb、xterm、xclip、xdotool、pulseaudio 和 Playwright。
+
+想在自己的 Windows、Mac 或 Linux 电脑上快速试一遍，用下面这条。它会短暂移动鼠标、打字，并改动剪贴板：
+
+```sh
+node test/smoke.mjs <程序>          # 前面加 BROWSER=firefox 或 BROWSER=webkit 可以换浏览器
+```
 
 ## 许可证
 

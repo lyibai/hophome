@@ -72,7 +72,8 @@ jobs:
         run: |
           export NODE_PATH="$RUNNER_TEMP/pw/node_modules" DISPLAY=:75 HOP_KEEP_DISPLAY=1
           if [ "$RUNNER_OS" = Linux ]; then Xvfb :75 -screen 0 1280x800x24 -ac >/dev/null 2>&1 & sleep 2; xterm -bg blue & sleep 1; fi
-          ok=0; for s in stun:192.0.2.1:3478 stun:127.0.0.1:9; do STUN=$s ONLY=direct BROWSER=chromium node test/smoke.mjs "dist/${{ matrix.file }}" || ok=1; done; exit $ok
+          ok=0; me=$(node -p "Object.values(os.networkInterfaces()).flat().find(a => a.family === 'IPv4' && !a.internal).address"); for s in stun:192.0.2.1:3478 "stun:$me:9999"; do # 一个没有回应，一个直接拒绝
+            STUN=$s ONLY=direct BROWSER=chromium node test/smoke.mjs "dist/${{ matrix.file }}" || ok=1; done; exit $ok
       - if: runner.os == 'Linux' && matrix.browser == 'firefox'
         name: 中继装成服务再移除
         run: |
