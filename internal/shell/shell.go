@@ -79,6 +79,8 @@ type job struct {
 	who  int   // 第几次接上；0 是没有人看着
 	n    int
 	over bool // 命令行自己结束了
+	cols int
+	rows int
 	bye  *time.Timer
 }
 
@@ -101,6 +103,18 @@ func (j *job) read() {
 		if err != nil {
 			return
 		}
+	}
+}
+
+// resize 大小没变就不动它：Windows 会把整个屏幕重画一遍
+func (j *job) resize(cols, rows int) {
+	cols, rows = min(max(cols, 10), 500), min(max(rows, 4), 300)
+	j.mu.Lock()
+	same := cols == j.cols && rows == j.rows
+	j.cols, j.rows = cols, rows
+	j.mu.Unlock()
+	if !same {
+		j.t.Resize(cols, rows)
 	}
 }
 
@@ -201,7 +215,7 @@ func (k *Keeper) Run(ctx context.Context, c Conn, dev string) {
 	j := k.held[z.Key]
 	k.mu.Unlock()
 	if j != nil {
-		j.t.Resize(cols, rows)
+		j.resize(cols, rows)
 		tell(c, "back")
 	} else {
 		op := k.Open
@@ -213,7 +227,7 @@ func (k *Keeper) Run(ctx context.Context, c Conn, dev string) {
 			c.Send(append([]byte{wire.Term}, err.Error()...))
 			return
 		}
-		j = &job{t: t, k: k, dev: dev, key: z.Key}
+		j = &job{t: t, k: k, dev: dev, key: z.Key, cols: cols, rows: rows}
 		j.cond = sync.NewCond(&j.mu)
 		if z.At = 0; z.Key != "" {
 			k.mu.Lock()
@@ -274,7 +288,7 @@ func (k *Keeper) Run(ctx context.Context, c Conn, dev string) {
 				return
 			}
 			if m.ok() {
-				j.t.Resize(min(max(m.Cols, 10), 500), min(max(m.Rows, 4), 300))
+				j.resize(m.Cols, m.Rows)
 			}
 		}
 	}

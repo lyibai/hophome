@@ -74,7 +74,7 @@ async function manage(p) {
 let sh = null;
 async function sheet(p, what, drop) {
   closeSheet(); const mine = sh = {}; $('sheet').hidden = false; $('stitle').textContent = `${tr(what === 'files' ? '文件' : '终端')} · ${p.name}`; $('sbody').className = what; $('sbody').replaceChildren(el('p', { className: 'fnote', textContent: tr('正在连接 {0}…', p.name) }));
-  const fail = m => { if (sh !== mine) return; sh.ui?.give?.(new Error(m)); mine.ui = null; $('sline').textContent = ''; $('sbody').replaceChildren(el('p', { className: 'fnote bad', textContent: line(m) }), btn(tr('重试'), () => sheet(p, what), 1)); };
+  const fail = m => { if (sh !== mine) return; sh.ui?.give?.(new Error(m)); mine.ui = null; $('sbody').classList.remove('off'); $('sline').textContent = ''; $('sbody').replaceChildren(el('p', { className: 'fnote bad', textContent: line(m) }), btn(tr('重试'), () => sheet(p, what), 1)); };
   const link = async () => {
     const { s, R } = await reach(p); if (sh !== mine) { s.close(); return null; } mine.s = s; if (!R[what]) { s.close(); throw Object.assign(new Error('这台电脑没有允许这台设备使用这个功能'), { final: true }); }
     s.addEventListener('close', e => lost(e.detail)); s.addEventListener('paths', () => { if (sh === mine && s.cur) $('sline').textContent = LINE[s.cur.kind]; }); s.signal({ t: what }); return s;
@@ -88,7 +88,7 @@ async function sheet(p, what, drop) {
     }
     fail(e?.message || '连接断开了');
   };
-  try { const s = await link(); if (!s) return; const ui = what === 'files' ? new Files($('sbody'), s) : await term($('sbody'), s, touch); if (sh !== mine) return ui.dispose?.(); mine.ui = ui; if (s.dead) return lost(); if (drop) ui.drop(await drop); } catch (e) { fail(e.message); }
+  try { const s = await link(); if (!s) return; const ui = what === 'files' ? new Files($('sbody'), s) : await term($('sbody'), s, touch, toast); if (sh !== mine) return ui.dispose?.(); mine.ui = ui; if (s.dead) return lost(); if (drop) ui.drop(await drop); } catch (e) { fail(e.message); }
 }
 function closeSheet() { const x = sh; sh = null; $('sheet').hidden = true; $('sbody').replaceChildren(); $('sline').textContent = ''; x?.kick?.(); x?.ui?.give?.(new Error('已取消')); x?.ui?.bye?.(); x?.ui?.dispose?.(); if (x?.s) setTimeout(() => x.s.close(), x.ui?.bye ? 300 : 0); /* 等最后一句发出去 */ }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) sh?.kick?.(); });

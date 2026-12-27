@@ -31,3 +31,4 @@ button.pri, #add button { background: var(--pri); border-color: var(--pri); colo
 #keys { position: absolute; left: 0; right: 0; bottom: var(--low, 0px); display: flex; gap: 6px; overflow-x: auto; padding: 6px 8px; background: #18202eee; border-top: 1px solid #33405a; touch-action: pan-x; } #keys button { flex: none; min-width: 44px; padding: 0 12px; background: #2b3546; border: 0; color: #e8ecf2; font-size: 15px; } #keys [aria-pressed=true] { background: #2f6fe0; }
 .pc small { display: block; font-weight: 400; color: var(--dim); } .pc small.on { color: #087443; } @media (prefers-color-scheme: dark) { .pc small.on { color: #6cd3a0; } } #panel .row { flex-wrap: wrap; } #state .row { flex-wrap: wrap; }
 .acts { display: flex; justify-content: flex-end; }
+#sbody.off { opacity: .5; }
