@@ -137,6 +137,14 @@ func (r *Relay) Handler() http.Handler {
 	m.HandleFunc("GET /v1/host", r.guard(r.host))
 	m.HandleFunc("GET /v1/join/{c}", r.guard(r.join))
 	m.HandleFunc("GET /v1/to/{id}", r.guard(r.to))
+	m.HandleFunc("GET /v1/up/{id}", func(w http.ResponseWriter, q *http.Request) { // 知道编号的人本来就能敲门试出来；这样问不会惊动电脑
+		r.mu.Lock()
+		up := r.hosts[q.PathValue("id")] != nil
+		r.mu.Unlock()
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Cache-Control", "no-store")
+		json.NewEncoder(w).Encode(map[string]bool{"up": up})
+	})
 	m.HandleFunc("GET /v1/status", func(w http.ResponseWriter, _ *http.Request) { // 只有总数，没有任何设备或来源
 		r.mu.Lock()
 		o := map[string]any{"hosts": len(r.hosts), "sessions": r.live, "bytes": r.bytes.Load(), "open": r.Open(), "hop": r.Peers != nil && !r.Private}

@@ -25,6 +25,7 @@ import (
 	"github.com/lyibai/hophome/internal/e2e"
 	"github.com/lyibai/hophome/internal/files"
 	"github.com/lyibai/hophome/internal/link"
+	"github.com/lyibai/hophome/internal/power"
 	"github.com/lyibai/hophome/internal/relay"
 	"github.com/lyibai/hophome/internal/roster"
 	"github.com/lyibai/hophome/internal/shell"
@@ -445,14 +446,15 @@ func (h *Host) pair(key, psk []byte, name string) (*Device, error) {
 }
 
 type signal struct {
-	T      string `json:"t"`
-	ID     byte   `json:"id,omitempty"`
-	Kind   string `json:"kind,omitempty"`
-	SDP    string `json:"sdp,omitempty"`
-	Offer  string `json:"offer,omitempty"`
-	Answer string `json:"answer,omitempty"`
-	Ticket []byte `json:"ticket,omitempty"`
-	Device string `json:"device,omitempty"`
+	T      string   `json:"t"`
+	ID     byte     `json:"id,omitempty"`
+	Kind   string   `json:"kind,omitempty"`
+	SDP    string   `json:"sdp,omitempty"`
+	Offer  string   `json:"offer,omitempty"`
+	Answer string   `json:"answer,omitempty"`
+	Ticket []byte   `json:"ticket,omitempty"`
+	Device string   `json:"device,omitempty"`
+	Macs   []string `json:"macs,omitempty"`
 }
 
 // brief 给已配对的设备看的名单，不含公钥
@@ -549,6 +551,17 @@ func (h *Host) session(ctx context.Context, s *link.Session, d Device, c *Config
 				}
 				s.Signal(signal{T: "answer", ID: m.ID, SDP: a})
 			}()
+		case "wake": // 叫醒同一个网络里睡着的另一台
+			if d.ViewOnly || !d.Bridge {
+				return
+			}
+			go func() {
+				n := power.Wake(m.Macs)
+				if n > 0 {
+					h.Store.Log(d, "请这台电脑叫醒另一台")
+				}
+				s.Signal(map[string]any{"t": "woke", "ok": n > 0})
+			}()
 		case "bridge": // 借这台电脑的网络：只在两头之间转发密文，不能访问这里的内网
 			if !d.Bridge || m.ID == 0 {
 				s.Signal(signal{T: "nobridge", ID: m.ID})
@@ -571,6 +584,9 @@ func (h *Host) session(ctx context.Context, s *link.Session, d Device, c *Config
 	r := map[string]any{"t": "ready", "name": c.Name, "os": runtime.GOOS, "stun": stun, "view": d.ViewOnly, "bridge": d.Bridge, "files": canFiles, "shell": canShell, "relays": c.At()}
 	if l := c.Sources(); l != nil {
 		r["lists"] = l
+	}
+	if h.Ask == nil && !d.ViewOnly { // 睡着以后，对方可以请同一个网络里的另一台叫醒它
+		r["macs"], r["wake"] = power.Macs(), d.Bridge
 	}
 	if h.Ask == nil {
 		fresh := []any{}
@@ -609,7 +625,9 @@ func (h *Host) session(ctx context.Context, s *link.Session, d Device, c *Config
 	h.Store.Log(d, "开始："+name)
 	log.Print(say.F("%s（%s）正在远程这台电脑：%s", d.Name, d.ID(), say.T(name)))
 	go h.Notify("HopHome", say.F("%s（%s）正在远程这台电脑：%s", d.Name, d.ID(), say.T(name)), false)
+	stop := power.Awake(what == "desktop") // 正在用的时候不要自己睡着
 	run()
+	stop()
 	h.Store.Log(d, "结束："+name)
 	log.Print(say.F("%s 的%s结束", d.Name, say.T(name)))
 	return nil

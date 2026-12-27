@@ -138,4 +138,4 @@ export async function own(s, via, stun) {
     attach(s, id, 'own', o); await o.pc.setRemoteDescription({ type: 'answer', sdp: r.answer }); via.signal({ t: 'bridge2', id, sdp: (await got).sdp });
   } catch (e) { o.pc.close(); throw e; }
 }
-export { CONNECT, PAIR };
+export { CONNECT, PAIR, signalOf };

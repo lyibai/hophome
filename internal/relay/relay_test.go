@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -384,4 +385,32 @@ func TestNewDeviceQuota(t *testing.T) {
 	if c := call(t, u, id, h); c != 0 {
 		t.Fatal("来得久了应当恢复正常额度：", c)
 	}
+}
+
+func TestUp(t *testing.T) { // 只回答在不在，不惊动电脑
+	u := start(t, Default)
+	h, id, err := enrol(t, u, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := func(id string) string {
+		r, err := http.Get(u + "/v1/up/" + id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		return strings.TrimSpace(string(b))
+	}
+	if a, b := ask(id), ask("nobody"); a != `{"up":true}` || b != `{"up":false}` {
+		t.Fatal(a, b)
+	}
+	h.CloseNow()
+	for range 100 {
+		if ask(id) == `{"up":false}` {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("断开以后还说在线")
 }

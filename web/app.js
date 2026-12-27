@@ -1,11 +1,12 @@
 import { newKey, b64, unb64 } from './e2e.js';
-import { dial, direct, more, hop, own, CONNECT, PAIR } from './session.js';
+import { dial, direct, more, hop, own, signalOf, CONNECT, PAIR } from './session.js';
 import { find, near } from './roster.js';
 import { tr, line, page, zh, setLang } from './say.js';
 import { Sound } from './sound.js';
 import { Files } from './files.js';
 import { term } from './term.js';
 import { draw } from './qr.js';
+import { Keys } from './keys.js';
 const Screen = window.Screen_, $ = i => document.getElementById(i), enc = new TextEncoder(), dec = new TextDecoder();
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const touch = matchMedia('(pointer:coarse)').matches, mac = /Mac|iPhone|iPad/.test(navigator.platform); document.body.classList.toggle('touch', touch);
@@ -27,9 +28,18 @@ function dlg(title, fill) { asks.push([title, fill]); if (!asking) nextDlg(); }
 function nextDlg() { const q = asks.shift(); asking = !!q; $('dlg').hidden = !q; if (!q) return; const row = el('div', { className: 'row' }), box = el('div'); $('dcard').replaceChildren(el('b', { textContent: q[0] }), box, row); q[1](box, row, nextDlg); row.querySelector('button')?.focus(); }
 const btn = (t, f, p) => el('button', { textContent: t, onclick: f, className: p ? 'pri' : '' });
 
+/* 问问中继，电脑在不在。只在看着列表时问；有一台说在就是在，都问不到就不显示 */
+const up = new Map();
+async function look() {
+  if (document.hidden || $('home').hidden || !pcs.length) return; let turn = false;
+  await Promise.all(pcs.map(async p => { const a = await Promise.all(p.r.slice(0, 4).map(async u => { try { const r = await fetch(u.replace(/\/$/, '') + '/v1/up/' + encodeURIComponent(p.m), { cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(6000) }); return r.ok ? (await r.json()).up : null; } catch { return null; } })), v = a.includes(true) ? true : a.includes(false) ? false : undefined; if (v !== up.get(p.k)) { turn = true; if (v === undefined) up.delete(p.k); else up.set(p.k, v); } }));
+  if (turn) list();
+}
+setInterval(look, 30000); document.addEventListener('visibilitychange', look);
+
 function list() {
   $('empty').hidden = pcs.length > 0; $('invite').hidden = !pcs.some(p => !p.view); $('ios').hidden = kept;
-  $('list').replaceChildren(...pcs.map(p => el('div', { className: 'pc' }, el('b', { textContent: p.name }), btn(tr('连接'), () => connect(p), 1), el('div', { className: 'more' }, ...(p.no?.includes('files') ? [] : [btn(tr('文件'), () => sheet(p, 'files'))]), ...(p.no?.includes('shell') ? [] : [btn(tr('终端'), () => sheet(p, 'shell'))]), ...(p.view ? [] : [btn(tr('已配对的设备'), () => manage(p))]), btn(tr('移除'), () => forget(p))))));
+  $('list').replaceChildren(...pcs.map(p => el('div', { className: 'pc' }, el('b', { textContent: p.name }, up.has(p.k) ? el('small', { className: up.get(p.k) ? 'on' : '', textContent: up.get(p.k) ? tr('在线') : tr('不在线') }) : ''), btn(tr('连接'), () => connect(p), 1), el('div', { className: 'more' }, ...(p.no?.includes('files') ? [] : [btn(tr('文件'), () => sheet(p, 'files'))]), ...(p.no?.includes('shell') ? [] : [btn(tr('终端'), () => sheet(p, 'shell'))]), ...(p.view ? [] : [btn(tr('已配对的设备'), () => manage(p))]), btn(tr('移除'), () => forget(p))))));
 }
 const forget = p => state(tr('移除 {0}？', p.name), tr('只是让这个浏览器忘记它。要让这台设备以后连不上，请在那台电脑或另一台设备上移除它。'), [[tr('移除'), async () => { pcs = pcs.filter(x => x !== p); await put('pcs', pcs); state(); list(); }], [tr('取消'), () => state(), 1]]);
 
@@ -38,7 +48,7 @@ async function reach(p, mode = CONNECT, psk = null, early) {
   const go = r => dial(r, p.m, mode, me, unb64(p.k), psk, myName()); let c;
   try { c = await go(p.r); } catch (e) { if (!p.l?.length) throw e; const r = (await find(p.l, p.m).catch(() => [])).filter(x => !p.r.includes(x)); if (!r.length) throw e; c = await go(r); }
   const got = ready(c.s); early?.(c.s); const R = await got; if (c.s.dead) throw new Error(tr('连接断开了，请重试'));
-  Object.assign(p, { name: R.name || c.info.name || p.name || tr('我的电脑'), view: R.view, no: ['files', 'shell'].filter(k => R[k] === false) }); if (R.relays?.length) p.r = R.relays; p.l = R.lists;
+  Object.assign(p, { name: R.name || c.info.name || p.name || tr('我的电脑'), view: R.view, no: ['files', 'shell'].filter(k => R[k] === false) }); if (R.relays?.length) p.r = R.relays; p.l = R.lists; if (R.macs) p.w = R.macs;
   if (pcs.includes(p)) { await put('pcs', pcs); list(); } upkeep(c.s, R, p); return { s: c.s, R };
 }
 /* 保持几条线路：一直试直连，并从另外的中继再接一两条，断掉一条就补上 */
@@ -113,8 +123,20 @@ let S = null, R = {}, now = null, scr, info = {}, tries = 0, bye = true, bad = [
 const send = (m, s = S) => s?.send(new Uint8Array([2, ...enc.encode(JSON.stringify(m))]));
 async function connect(p) {
   clearTimeout(retryT); now = p; bye = false; state(tr('正在连接 {0}…', p.name)); const mine = connect.id = {}; let c;
-  try { c = await reach(p, CONNECT, null, begin); if (connect.id !== mine || bye) return c.s.close(); } catch (e) { if (connect.id !== mine || bye) return; if (tries && tries < 8 && !e.final) return again(line(e.message)); return state(tr('连接没有成功'), line(e.message), [[tr('重试'), () => connect(p), 1], home]); }
+  try { c = await reach(p, CONNECT, null, begin); if (connect.id !== mine || bye) return c.s.close(); } catch (e) { if (connect.id !== mine || bye) return; if (tries && tries < 8 && !e.final) return again(line(e.message)); return down(p, e); }
   desk(c.s, c.R, p);
+}
+/* 没连上。电脑不在线时多半是睡着了：同一个网络里有自己的另一台电脑，就能请它叫醒 */
+function down(p, e) {
+  const off = e.code === 4404, wake = off && p.w?.length && pcs.some(x => x !== p && !x.view);
+  state(tr('连接没有成功'), off ? tr('{0}。它可能关机、睡眠或断网了。', line(e.message)) : line(e.message), [[tr('重试'), () => connect(p), 1], ...(wake ? [[tr('叫醒它'), () => rouse(p)]] : []), home]);
+}
+async function rouse(p) {
+  const mine = connect.id = {}, asked = []; state(tr('正在请别的电脑叫醒 {0}…', p.name), '', [home]);
+  await Promise.all(pcs.filter(x => x !== p && !x.view).map(async x => { let s; try { let R; ({ s, R } = await reach(x)); if (!R.wake) return; const got = signalOf(s, m => m.t === 'woke', 8000); s.signal({ t: 'wake', macs: p.w }); if ((await got).ok) asked.push(x.name); } catch { } finally { s?.close(); } }));
+  if (connect.id !== mine) return; if (!asked.length) return state(tr('没有叫醒'), tr('别的电脑都不在线，或没有允许中转'), [home]);
+  for (let i = 0; i < 12; i++) { state(tr('正在等 {0} 醒来…', p.name), tr('已请 {0} 发出唤醒信号。最多等一分半钟。', asked.join(zh ? '、' : ', ')), [home]); await new Promise(r => setTimeout(r, 5000)); if (connect.id !== mine) return; try { const c = await reach(p, CONNECT, null, begin); if (connect.id !== mine) return c.s.close(); now = p; bye = false; return desk(c.s, c.R, p); } catch { } if (connect.id !== mine) return; }
+  state(tr('没有等到它醒来'), tr('要叫醒它，两台电脑要在同一个网络里，它还要插着网线，并在主板和系统设置里打开「网络唤醒」。'), [[tr('再试一次'), () => rouse(p), 1], home]);
 }
 /* 不等电脑先介绍自己就要画面，少等一个来回，离得远时能感觉到。画面可能先到，先存着 */
 function begin(s) { s.held = []; s.onmessage = b => s.held.push(b); s.signal({ t: 'desktop' }); hello(s); }
@@ -123,10 +145,11 @@ function desk(s, r, p) {
   s.addEventListener('close', e => { if (S !== s) return; S = null; helpers.forEach(h => h.close()); helpers = []; if (bye) return; if (e.detail === 'tampered') return state(tr('已断开：收到的数据被改动过'), tr('可能有人在线路上动手脚。请换一台中继，或换个网络再试。'), [home]); if (p.temp) return state(tr('协助已经结束'), '', [home]); again(tr('连接断开了')); });
   state(tr('正在打开 {0} 的画面…', p.name)); if (s.held) s.held.splice(0).forEach(onmsg); else { s.signal({ t: 'desktop' }); hello(); } if (snd.on) send({ t: 'sound', on: true });
   setTimeout(() => { if (!p.temp && S === s && ![...s.paths.values()].some(x => x.kind === 'direct')) viaOwn(true); }, 8000);
-  $('ime').focus({ preventScroll: true });
+  if (!touch) $('ime').focus({ preventScroll: true }); else { keys.build(R.os); if (!R.view && !localStorage.getItem('hop_tip')) { localStorage.setItem('hop_tip', '1'); $('panel').hidden = true; gestures(); } }
+  $('kbd').hidden = $('gest').hidden = !touch || !!R.view; room();
 }
 function again(why) { tries++; const n = Math.min(1 + tries, 8); state(why, tr('{0} 秒后自动重连', n), [[tr('立即重连'), () => connect(now), 1], home]); retryT = setTimeout(() => connect(now), n * 1000); }
-function leave() { bye = true; connect.id = null; sound(false); clearTimeout(retryT); tries = 0; const s = S; S = null; s?.close(); helpers.forEach(h => h.close()); helpers = []; scr.close(); $('view').hidden = true; $('panel').hidden = true; $('home').hidden = false; if (document.fullscreenElement) document.exitFullscreen(); }
+function leave() { bye = true; connect.id = null; sound(false); clearTimeout(retryT); tries = 0; const s = S; S = null; s?.close(); helpers.forEach(h => h.close()); helpers = []; scr.close(); $('view').hidden = true; $('panel').hidden = true; $('home').hidden = false; look(); if (document.fullscreenElement) document.exitFullscreen(); }
 
 /* 借自己另一台电脑的网络。只在直连不通时自动试，也可以手动试 */
 async function viaOwn(auto) {
@@ -172,17 +195,23 @@ function onmsg(b) {
 let pend = null, last = ''; for (const n of ['pointerup', 'keydown']) addEventListener(n, () => { if (pend !== null) { const s = pend; pend = null; navigator.clipboard?.writeText(s).then(() => toast(tr('已复制到这台设备')), () => { }); } }, true);
 
 /* 摆放：完整显示为 1 倍，可以放大后平移 */
-let Z = { s: 1, x: 0, y: 0 }, k = 1;
+let Z = { s: 1, x: 0, y: 0 }, k = 1, top = 0, tall = 0; /* top 和 tall 是没被手机键盘挡住的那一段 */
+/* 键盘弹出或收起：快捷键栏贴着键盘，画面大小不变，只往上让，光标始终看得见 */
+function room() {
+  if (!touch || $('view').hidden) return; const v = visualViewport, all = $('view').clientHeight, s = $('view').style; top = v ? Math.max(0, v.offsetTop) : 0; const h = v ? Math.min(all, v.height) : all;
+  s.setProperty('--top', top + 'px'); s.setProperty('--low', Math.max(0, all - top - h) + 'px'); tall = h - ($('keys').hidden ? 0 : $('keys').offsetHeight); place(); follow();
+}
+function follow() { if (!info.w) return; const p = vc || rpos, X = Z.x + p.x * k, Y = Z.y + p.y * k, e = 60, lo = top + e, hi = top + (tall || innerHeight) - e; if (X < e) Z.x += e - X; if (X > innerWidth - e) Z.x -= X - innerWidth + e; if (Y < lo) Z.y += lo - Y; if (Y > hi) Z.y -= Y - hi; place(); }
 function place() {
-  if (!info.w) return; const W = innerWidth, H = innerHeight, d = devicePixelRatio || 1; let f = Math.min(W / info.w, H / info.h); if (f > 1 / d && f < 1.12 / d) f = 1 / d; k = f * Z.s; const w = info.w * k, h = info.h * k;
-  Z.x = w <= W ? (W - w) / 2 : Math.min(0, Math.max(W - w, Z.x)); Z.y = h <= H ? (H - h) / 2 : Math.min(0, Math.max(H - h, Z.y)); $('cv').style.transform = `translate(${Z.x}px,${Z.y}px) scale(${k})`; pointer();
+  if (!info.w) return; const W = innerWidth, H = touch ? $('view').clientHeight : innerHeight, d = devicePixelRatio || 1; let f = Math.min(W / info.w, H / info.h); if (f > 1 / d && f < 1.12 / d) f = 1 / d; k = f * Z.s; const w = info.w * k, h = info.h * k;
+  Z.x = w <= W ? (W - w) / 2 : Math.min(0, Math.max(W - w, Z.x)); const V = tall && tall < H ? tall : H, t = V < H ? top : 0; Z.y = h <= V ? t + (V - h) / 2 : Math.min(t, Math.max(t + V - h, Z.y)); $('cv').style.transform = `translate(${Z.x}px,${Z.y}px) scale(${k})`; pointer();
 }
 function pointer() {
   const r = $('rc'), c = $('cv'); if (!shape) return; const src = 'data:image/png;base64,' + shape.png;
   if (!touch && !R.view) { r.hidden = true; c.style.cursor = shape.w <= 128 && shape.h <= 128 ? `url(${src}) ${shape.hx} ${shape.hy}, default` : 'default'; return; }
   const p = vc || rpos, z = Math.max(k, .6); r.hidden = rpos.v === false && !vc; if (r.src !== src) r.src = src; r.style.transform = `translate(${Z.x + p.x * k - shape.hx * z}px,${Z.y + p.y * k - shape.hy * z}px) scale(${z})`;
 }
-addEventListener('resize', place); document.addEventListener('visibilitychange', () => { send({ t: 'vis', on: !document.hidden }); });
+addEventListener('resize', place); visualViewport?.addEventListener('resize', room); visualViewport?.addEventListener('scroll', room); document.addEventListener('visibilitychange', () => { send({ t: 'vis', on: !document.hidden }); });
 const can = () => S && info.w && !R.view, at = (x, y) => ({ x: Math.max(0, Math.min(info.w - 1, Math.round((x - Z.x) / k))), y: Math.max(0, Math.min(info.h - 1, Math.round((y - Z.y) / k))) });
 
 /* 鼠标。移动每一帧最多发一次 */
@@ -198,47 +227,70 @@ const away = () => !$('state').hidden || !$('sheet').hidden || !$('dlg').hidden;
 /* 键盘。Mac 上的 ⌘ 当 Ctrl 用；粘贴前先把这台设备的剪贴板送过去 */
 const code = c => mac && R.os !== 'darwin' ? c.replace('Meta', 'Control') : c, ime = $('ime');
 addEventListener('keydown', e => {
-  if (!can() || $('view').hidden || e.isComposing || !e.code || e.code === 'Unidentified' || away()) return; if (touch && e.key.length === 1 && !e.ctrlKey && !e.metaKey) return;
+  if (!can() || $('view').hidden || e.isComposing || !e.code || e.code === 'Unidentified' || away()) return; if (touch && e.target === ime && e.key.length === 1 && !e.ctrlKey && !e.metaKey) return;
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyV') return; /* 等 paste 事件 */
+  if (keys.on.size && !/^(Control|Alt|Shift|Meta)/.test(e.code)) { e.preventDefault(); return keys.tap(code(e.code)); }
   e.preventDefault(); send({ t: 'key', c: code(e.code), d: true });
 }, true);
-addEventListener('keyup', e => { if (!can() || away() || !e.code || (touch && e.key.length === 1)) return; send({ t: 'key', c: code(e.code), d: false }); }, true);
+addEventListener('keyup', e => { if (!can() || away() || !e.code || (touch && e.target === ime && e.key.length === 1)) return; send({ t: 'key', c: code(e.code), d: false }); }, true);
 addEventListener('paste', e => { if (!can() || $('view').hidden || away()) return; e.preventDefault(); const s = e.clipboardData.getData('text/plain'); if (s && s !== last) { last = s; send({ t: 'clip', s }); } setTimeout(() => { send({ t: 'key', c: 'KeyV', d: true }); send({ t: 'key', c: 'KeyV', d: false }); }, s ? 120 : 0); });
 addEventListener('blur', () => can() && send({ t: 'up' }));
-const typed = () => { const s = ime.value; ime.value = ''; if (s && can()) send({ t: 'text', s }); }; ime.addEventListener('input', e => { if (!e.isComposing) typed(); }); ime.addEventListener('compositionend', typed);
-$('kbd').onclick = () => document.activeElement === ime ? ime.blur() : ime.focus();
+/* 输入框里一直垫着一个看不见的字：有的手机键盘不报退格键，只能从它被删掉看出来 */
+const PAD = '\u200b', keys = new Keys($('keys'), (c, d) => can() && send({ t: 'key', c, d }), pasteHere);
+const refill = () => { ime.value = touch ? PAD : ''; ime.setSelectionRange?.(9, 9); };
+const typed = () => { const v = ime.value, s = v.replaceAll(PAD, ''); refill(); if (!can()) return; if (s) keys.type(s) || send({ t: 'text', s }); else if (touch && !v) keys.tap('Backspace'); };
+ime.addEventListener('focus', () => { if (!touch || !can()) return; refill(); $('keys').hidden = false; room(); }); ime.addEventListener('blur', () => { $('keys').hidden = true; keys.on.clear(); keys.show(); room(); });
+async function pasteHere() {
+  let s; try { s = await navigator.clipboard.readText(); } catch { return toast(tr('这个浏览器不让读取剪贴板，请在系统弹出的提示里允许')); } if (!can()) return; if (!s) return toast(tr('这台设备上没有复制过文字'));
+  last = s; send({ t: 'clip', s }); const c = R.os === 'darwin' ? 'MetaLeft' : 'ControlLeft'; setTimeout(() => { for (const [k, d] of [[c, true], ['KeyV', true], ['KeyV', false], [c, false]]) send({ t: 'key', c: k, d }); }, 150);
+} ime.addEventListener('input', e => { if (!e.isComposing) typed(); }); ime.addEventListener('compositionend', typed);
+$('kbd').onpointerdown = e => e.preventDefault(); $('kbd').onclick = () => document.activeElement === ime ? ime.blur() : ime.focus({ preventScroll: true });
 
-/* 触屏：手指当触控板用。滑动移动光标，点一下是单击，两指点是右键，两指滑是滚动，捏合是缩放，点一下马上按住拖是拖动 */
+/* 触屏有两种用法，长按都是右键：
+   触控板：滑动移动光标，点一下是单击，两指点是右键，两指滑是滚动，捏合是缩放，点一下马上按住拖是拖动
+   直接点：点哪里就是哪里，滑动是滚动，长按后拖是拖动，两指移动和放大画面 */
+let direct_ = localStorage.getItem('hop_touch') === 'direct';
+function gestures() {
+  panel('gest', () => { const say = direct_ ? tr('点哪里就是哪里。滑动是滚动，长按是右键，长按后再拖是拖动，两指放大和移动画面。') : tr('手指当触控板用。滑动移动光标，点一下是单击，长按或两指点是右键，两指滑动是滚动，捏合是缩放，点一下马上按住再拖是拖动。');
+    $('panel').replaceChildren(el('p', { textContent: say }), el('div', { className: 'row' }, ...[[false, tr('触控板')], [true, tr('直接点')]].map(([v, t]) => el('button', { textContent: t, className: v === direct_ ? 'pri' : '', onclick: () => { direct_ = v; localStorage.setItem('hop_touch', v ? 'direct' : ''); $('panel').hidden = true; gestures(); } })), btn(tr('知道了'), () => { $('panel').hidden = true; }))); });
+}
+$('gest').onclick = gestures;
 let vc = null; const T = new Map(); let g = null, tapAt = 0;
-const tap = (b, d) => send({ t: 'mb', b, d, x: Math.round(vc.x), y: Math.round(vc.y) }), two = () => { const [a, b] = [...T.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) }; };
+const press = (b, d) => send({ t: 'mb', b, d, x: Math.round(vc.x), y: Math.round(vc.y) }), tap = b => keys.with(() => { press(b, true); press(b, false); }), here = e => { vc = at(e.x, e.y); pointer(); }, two = () => { const [a, b] = [...T.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) }; };
 $('stage').addEventListener('pointerdown', e => {
   if (e.pointerType !== 'touch') return; e.preventDefault(); $('panel').hidden = true; if (!info.w) return; vc ||= { x: rpos.x || info.w / 2, y: rpos.y || info.h / 2 }; T.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (T.size === 1) { g = { t: Date.now(), m: 0, n: 1, drag: Date.now() - tapAt < 280 }; if (g.drag && can()) tap(0, true); } else if (T.size === 2 && g && !g.drag) { g.n = 2; g.p = two(); g.z = Z.s; }
+  if (T.size === 1) {
+    const s = g = { t: Date.now(), m: 0, n: 1, x: e.clientX, y: e.clientY, drag: !direct_ && Date.now() - tapAt < 280 }; if (g.drag && can()) press(0, true);
+    else setTimeout(() => { if (g !== s || s.n !== 1 || s.m >= 6 || !can()) return; s.hold = true; if (direct_) here(s); navigator.vibrate?.(15); }, 500);
+  } else if (T.size === 2 && g && !g.drag) { g.n = 2; g.p = two(); g.z = Z.s; }
 });
 $('stage').addEventListener('pointermove', e => {
   const p = T.get(e.pointerId); if (!p || !g) return; const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY; g.m += Math.hypot(dx, dy); if (g.m < 6) return;
-  if (T.size === 1 && g.n === 1) {
+  if (T.size === 1 && g.n === 1 && direct_) {
+    if (!can()) return; if (g.hold && !g.drag) { g.drag = true; press(0, true); } if (g.drag) { vc = at(e.clientX, e.clientY); pointer(); mv = { x: Math.round(vc.x), y: Math.round(vc.y) }; } else { if (!g.act) { here(g); send({ t: 'mm', x: Math.round(vc.x), y: Math.round(vc.y) }); g.act = 'scroll'; } wx -= dx * 2; wy += dy * 2; } soon();
+  } else if (T.size === 1 && g.n === 1) {
+    g.hold = false;
     const f = (1 + Math.min(1.8, Math.hypot(dx, dy) / 12)) / Math.max(k, .22); vc = { x: Math.max(0, Math.min(info.w - 1, vc.x + dx * f)), y: Math.max(0, Math.min(info.h - 1, vc.y + dy * f)) }; if (can()) { mv = { x: Math.round(vc.x), y: Math.round(vc.y) }; soon(); }
-    const X = Z.x + vc.x * k, Y = Z.y + vc.y * k, e1 = 60; if (X < e1) Z.x += e1 - X; if (X > innerWidth - e1) Z.x -= X - innerWidth + e1; if (Y < e1) Z.y += e1 - Y; if (Y > innerHeight - e1) Z.y -= Y - innerHeight + e1; place();
+    follow();
   } else if (T.size === 2 && g.p) {
     const c = two(), q = g.q || g.p; if (!g.act) { const dd = Math.abs(c.d - g.p.d), mm = Math.hypot(c.x - g.p.x, c.y - g.p.y); if (dd < 16 && mm < 12) return; g.act = dd > mm * .8 ? 'zoom' : 'scroll'; }
-    if (g.act === 'zoom') { const a = { x: (q.x - Z.x) / k, y: (q.y - Z.y) / k }, f = k / Z.s; Z.s = Math.max(1, Math.min(6, g.z * c.d / g.p.d)); Z.x = c.x - a.x * f * Z.s; Z.y = c.y - a.y * f * Z.s; place(); } else if (can()) { wx -= (c.x - q.x) * 2; wy += (c.y - q.y) * 2; soon(); } g.q = c;
+    if (g.act === 'zoom' || direct_) { const a = { x: (q.x - Z.x) / k, y: (q.y - Z.y) / k }, f = k / Z.s; Z.s = Math.max(1, Math.min(6, g.z * c.d / g.p.d)); Z.x = c.x - a.x * f * Z.s; Z.y = c.y - a.y * f * Z.s; place(); } else if (can()) { wx -= (c.x - q.x) * 2; wy += (c.y - q.y) * 2; soon(); } g.q = c;
   }
 });
 const lift = e => {
   if (!T.delete(e.pointerId) || !g || T.size) return; const s = g; g = null; if (!can()) return; flush();
-  if (s.drag) { tap(0, false); tapAt = 0; return; } if (s.act || s.m > 14 || Date.now() - s.t > 500 || e.type === 'pointercancel') return; const b = s.n === 2 ? 2 : 0; tap(b, true); tap(b, false); tapAt = b ? 0 : Date.now();
+  if (s.drag) { press(0, false); tapAt = 0; return; } if (s.act || s.m > 14 || e.type === 'pointercancel' || (!s.hold && Date.now() - s.t > 500)) return; const b = s.n === 2 || s.hold ? 2 : 0; if (direct_) here(s); tap(b); tapAt = b ? 0 : Date.now();
 };
 $('stage').addEventListener('pointerup', lift); $('stage').addEventListener('pointercancel', lift);
 
 /* ---- 启动 ---- */
 page(); $('lang').textContent = zh ? 'English' : '中文'; $('lang').onclick = () => setLang(zh ? 'en' : 'zh');
-$('kbd').hidden = !touch; $('fs').hidden = !document.documentElement.requestFullscreen;
+$('fs').hidden = !document.documentElement.requestFullscreen;
 scr = new Screen(cv); scr.onframe = s => send({ t: 'ack', s }); scr.onslow = () => { bad.push('av1-420'); hello(); }; scr.onerror = e => { console.warn(e); if (info.name && info.name !== 'jpeg' && (scr.fails = (scr.fails || 0) + 1) >= 2) { bad.push(info.name); scr.fails = 0; } hello(); };
 $('invite').onclick = invite; $('ios').textContent = HOME; $('add').onsubmit = e => { e.preventDefault(); const v = $('link').value.trim(); $('link').value = ''; pair(v); };
 const fromHash = () => { if (location.hash.startsWith('#p=')) { const l = location.href; history.replaceState(null, '', location.pathname); pair(l); } }; /* 口令用过就从地址栏去掉 */
 (async () => {
   try { if (!window.isSecureContext) throw new Error(tr('请用 https:// 打开')); me = await get('me'); if (!me) { me = await newKey(); await put('me', me); } pcs = await get('pcs') || []; } catch (e) { return state(tr('这个浏览器用不了'), /X25519|Algorithm|Unrecognized/i.test(e.message + e.name) || e.name === 'NotSupportedError' ? tr('它不支持需要的加密方式，请更新到最新版。') : e.message, []); }
-  list(); fromHash(); addEventListener('hashchange', fromHash);
+  list(); look(); fromHash(); addEventListener('hashchange', fromHash);
 })();
 window.hop = { get s() { return S; }, get info() { return info; }, get pcs() { return pcs; }, get helpers() { return helpers; }, get view() { return !!R.view; }, get snd() { return snd; } }; /* 调试和测试用，拿不到私钥 */
