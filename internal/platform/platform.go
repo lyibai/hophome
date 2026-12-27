@@ -44,7 +44,7 @@ type Capture struct {
 	c          *C.or_cap
 	X, Y, W, H int
 	Kind       string
-	wl         *wlCap // Wayland 走另一条路
+	wl         wlFrames // Wayland 走另一条路
 }
 
 func OpenCapture(i int) (*Capture, error) {

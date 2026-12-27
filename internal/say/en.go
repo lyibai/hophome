@@ -245,7 +245,7 @@ var en = map[string]string{
 	"请在这台电脑的屏幕上同意远程，选好屏幕，并打开「允许远程交互」":                         "Approve remote access on that computer's screen: choose the display and turn on \"Allow Remote Interaction\"",
 	"这台电脑上的人没有同意远程":                                           "The person at that computer did not approve remote access",
 	"这台电脑上的人停止了远程":                                            "The person at that computer stopped remote access",
-	"这个 Wayland 桌面不支持远程操作。请改用 GNOME 或 KDE，或在登录界面改选 X11（Xorg）": "This Wayland desktop does not support remote control. Use GNOME or KDE, or choose X11 (Xorg) on the login screen",
+	"这个 Wayland 桌面不支持远程操作。请改用 GNOME、KDE、Sway 或 Hyprland，或在登录界面改选 X11（Xorg）": "This Wayland desktop does not support remote control. Use GNOME, KDE, Sway or Hyprland, or choose X11 (Xorg) on the login screen",
 	"没有找到 PipeWire，取不到 Wayland 的画面":                           "PipeWire was not found, so the Wayland screen cannot be captured",
 	"屏幕上会出现系统的授权窗口。请选好要远程的屏幕，打开「允许远程交互」，再点「共享」。只要同意一次":        "The system will show a permission window. Choose the display, turn on \"Allow Remote Interaction\", then click \"Share\". You only need to do this once",
 	"还没有存下 Wayland 的长期授权。请在这台电脑的屏幕上同意一次。有些较旧的桌面每次登录后都要同意":     "No lasting Wayland permission is stored yet. Approve it once on this computer's screen. Some older desktops ask again after every login",

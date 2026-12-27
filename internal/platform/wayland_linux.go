@@ -46,7 +46,7 @@ var (
 	errLook    = errors.New("刚才没有打开「允许远程交互」，所以还不能远程。请重新同意一次，并打开它")
 	errRefused = errors.New("这台电脑上的人没有同意远程")
 	errStopped = errors.New("这台电脑上的人停止了远程")
-	errPortal  = errors.New("这个 Wayland 桌面不支持远程操作。请改用 GNOME 或 KDE，或在登录界面改选 X11（Xorg）")
+	errPortal  = errors.New("这个 Wayland 桌面不支持远程操作。请改用 GNOME、KDE、Sway 或 Hyprland，或在登录界面改选 X11（Xorg）")
 	errPipe    = errors.New("没有找到 PipeWire，取不到 Wayland 的画面")
 )
 
@@ -72,7 +72,7 @@ type wlSession struct {
 	path    dbus.ObjectPath
 	streams []wlStream
 	clip    bool
-	dead    atomic.Bool
+	gone    atomic.Bool
 
 	mu    sync.Mutex
 	mine  string   // 我们放进剪贴板的文字
@@ -83,11 +83,34 @@ type wlSession struct {
 	ax    [2]int // 没凑满一格的滚轮
 }
 
+// wlDesk 正在用的那条路：授权窗口，或 Sway 这类桌面直接给的接口
+type wlDesk interface {
+	wlInput
+	dead() bool
+	close()
+	displays() []Display
+	open(i int) (*Capture, error)
+	canClip() bool
+	clipText() string
+	clipPNG() []byte
+	setClip(string) bool
+	clips() int
+}
+
+// direct 这个桌面能不能不经过授权窗口。问一次就够
+var direct = sync.OnceValue(func() bool {
+	s, err := openWLR()
+	if err == nil {
+		s.close()
+	}
+	return err == nil
+})
+
 // wl 全进程共用一次授权：两个人同时远程时，票只有一张
 var wl struct {
 	sync.Mutex
 	users   int
-	s       *wlSession
+	s       wlDesk
 	opening bool
 	stop    context.CancelFunc
 	err     error
@@ -111,7 +134,7 @@ func End() {
 	if wl.stop != nil {
 		wl.stop()
 	}
-	if wl.s != nil && (wl.s.dead.Load() || Permitted()) { // 桌面不给票时留着，否则每次都要有人在电脑前同意
+	if wl.s != nil && (wl.s.dead() || Permitted()) { // 桌面不给票时留着，否则每次都要有人在电脑前同意
 		wl.s.close()
 		wl.s = nil
 	}
@@ -121,6 +144,9 @@ func ticketFile() string { return filepath.Join(StateDir, "wayland.ticket") }
 
 // Permitted 有没有存着授权票
 func Permitted() bool {
+	if direct() {
+		return true
+	}
 	b, _ := os.ReadFile(ticketFile())
 	return StateDir != "" && len(b) > 0
 }
@@ -155,18 +181,28 @@ func Permit(ctx context.Context, tell func(error)) error {
 }
 
 // session 正在用的授权。还没有时去要一张，这期间返回 errWait
-func session() (*wlSession, error) {
+func session() (wlDesk, error) {
 	wl.Lock()
 	defer wl.Unlock()
 	if s := wl.s; s != nil {
-		if !s.dead.Load() {
+		if !s.dead() {
 			return s, nil
 		}
 		s.close()
-		wl.s, wl.err = nil, errStopped // 有人点了停止，这次远程就不再自己接回来
+		if wl.s = nil; !direct() {
+			wl.err = errStopped // 有人点了停止，这次远程就不再自己接回来
+		}
 	}
 	if wl.err != nil {
 		return nil, wl.err
+	}
+	if direct() {
+		s, err := openWLR()
+		if err != nil {
+			return nil, err
+		}
+		wl.s = s
+		return s, nil
 	}
 	if wl.opening {
 		return nil, errWait
@@ -227,6 +263,9 @@ func version(b *dbus.Conn, iface string) uint32 {
 
 // PortalOK 这个 Wayland 桌面能不能远程操作
 func PortalOK() error {
+	if direct() {
+		return nil
+	}
 	b, err := dbus.ConnectSessionBus()
 	if err != nil {
 		return errPortal
@@ -393,7 +432,7 @@ func (s *wlSession) tell(m string, a ...any) {
 }
 
 func (s *wlSession) close() {
-	s.dead.Store(true)
+	s.gone.Store(true)
 	if s.path != "" {
 		s.bus.Object(portal+"Desktop", s.path).Call(portal+"Session.Close", 0)
 	}
@@ -403,7 +442,7 @@ func (s *wlSession) close() {
 func (s *wlSession) listen(sig chan *dbus.Signal) {
 	for m := range sig {
 		if m.Name == portal+"Session.Closed" && m.Path == s.path {
-			s.dead.Store(true)
+			s.gone.Store(true)
 			return
 		}
 		if len(m.Body) == 0 {
@@ -432,7 +471,7 @@ func (s *wlSession) listen(sig chan *dbus.Signal) {
 			}
 		}
 	}
-	s.dead.Store(true) // 桌面退出了
+	s.gone.Store(true) // 桌面退出了
 }
 
 /* ---- 剪贴板 ---- */
@@ -473,13 +512,13 @@ func (s *wlSession) read(mime string, limit int64) []byte {
 }
 
 // clipSession 能用桌面剪贴板接口的会话；没有就让调用方改用 xclip
-func clipSession() *wlSession {
+func clipSession() wlDesk {
 	if !Wayland() {
 		return nil
 	}
 	wl.Lock()
 	defer wl.Unlock()
-	if wl.s == nil || !wl.s.clip || wl.s.dead.Load() {
+	if wl.s == nil || !wl.s.canClip() {
 		return nil
 	}
 	return wl.s
@@ -514,13 +553,19 @@ func ClipPNG() ([]byte, bool) {
 	if s == nil {
 		return nil, false
 	}
+	return s.clipPNG(), true
+}
+
+func (s *wlSession) canClip() bool { return s.clip && !s.dead() }
+
+func (s *wlSession) clipPNG() []byte {
 	s.mu.Lock()
 	has := slices.Contains(s.mimes, "image/png")
 	s.mu.Unlock()
 	if !has {
-		return nil, true
+		return nil
 	}
-	return s.read("image/png", 8<<20), true
+	return s.read("image/png", 8<<20)
 }
 
 func SetClipText(t string) bool {
@@ -537,7 +582,7 @@ func (s *wlSession) setClip(t string) bool {
 
 // ClipWatch 返回「剪贴板变过没有」。授权可能中途才拿到，或换成新的，刚接上时已有的内容不算变化
 func ClipWatch() func() (changed, ok bool) {
-	var was *wlSession
+	var was wlDesk
 	n := 0
 	return func() (bool, bool) {
 		s := clipSession()
@@ -569,18 +614,29 @@ func wlDisplays() (r []Display) {
 	wl.Lock()
 	defer wl.Unlock()
 	if wl.s != nil {
-		for _, t := range wl.s.streams {
-			r = append(r, Display{t.x, t.y, t.lw, t.lh})
-		}
+		return wl.s.displays()
 	}
 	return
 }
+
+func (s *wlSession) displays() (r []Display) {
+	for _, t := range s.streams {
+		r = append(r, Display{t.x, t.y, t.lw, t.lh})
+	}
+	return
+}
+
+func (s *wlSession) dead() bool { return s.gone.Load() }
 
 func wlOpen(i int) (*Capture, error) {
 	s, err := session()
 	if err != nil {
 		return nil, err
 	}
+	return s.open(i)
+}
+
+func (s *wlSession) open(i int) (*Capture, error) {
 	if i < 0 || i >= len(s.streams) {
 		i = 0
 	}
@@ -608,7 +664,7 @@ func wlOpen(i int) (*Capture, error) {
 }
 
 func (c *wlCap) next(ms int) (int, unsafe.Pointer, int) {
-	if c.s.dead.Load() {
+	if c.s.dead() {
 		return -1, nil, 0
 	}
 	var o *C.uint8_t
@@ -628,10 +684,10 @@ func (c *wlCap) close() { C.or_pw_close(c.p) }
 /* ---- 键鼠 ---- */
 
 // live 正在用的授权。没有画面就不该有操作，所以不会为了操作去弹窗
-func live() *wlSession {
+func live() wlInput {
 	wl.Lock()
 	defer wl.Unlock()
-	if wl.s == nil || wl.s.dead.Load() {
+	if wl.s == nil || wl.s.dead() {
 		return nil
 	}
 	return wl.s
@@ -657,28 +713,35 @@ func state(down bool) uint32 {
 	return 0
 }
 
+var buttons = [...]int32{0x110, 0x112, 0x111, 0x113, 0x114}
+
 func (s *wlSession) button(b int, down bool) {
-	if m := [...]int32{0x110, 0x112, 0x111, 0x113, 0x114}; b >= 0 && b < len(m) {
-		s.tell("NotifyPointerButton", m[b], state(down))
+	if b >= 0 && b < len(buttons) {
+		s.tell("NotifyPointerButton", buttons[b], state(down))
 	}
 }
 
 func (s *wlSession) wheel(dx, dy int) {
+	notches(&s.ax, dx, dy, func(i, n int) { s.tell("NotifyPointerAxisDiscrete", uint32(i), int32(n)) })
+}
+
+// notches 把细碎的滚动凑成一格一格的
+func notches(ax *[2]int, dx, dy int, f func(axis, n int)) {
 	for i, d := range []int{dy, dx} { // 0 竖 1 横；传来的向上为正
 		if i == 0 {
 			d = -d
 		}
-		s.ax[i] += d
-		if n := s.ax[i] / 120; n != 0 {
-			s.ax[i] -= n * 120
-			s.tell("NotifyPointerAxisDiscrete", uint32(i), int32(n))
-		} else if s.ax[i] >= 60 || s.ax[i] <= -60 {
+		ax[i] += d
+		if n := ax[i] / 120; n != 0 {
+			ax[i] -= n * 120
+			f(i, n)
+		} else if ax[i] >= 60 || ax[i] <= -60 {
 			n := 1
-			if s.ax[i] < 0 {
+			if ax[i] < 0 {
 				n = -1
 			}
-			s.ax[i] -= n * 120
-			s.tell("NotifyPointerAxisDiscrete", uint32(i), int32(n))
+			ax[i] -= n * 120
+			f(i, n)
 		}
 	}
 }
