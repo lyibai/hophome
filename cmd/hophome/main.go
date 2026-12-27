@@ -66,6 +66,7 @@ func main() {
 		d = filepath.Join(d, "hophome")
 	}
 	st := &host.Store{Dir: d}
+	desk.Keep(d)
 	code := 0
 	desk.Main(func() {
 		var err error
@@ -177,6 +178,16 @@ func run(cmd string, args []string, st *host.Store) error {
 		if m := desk.Access(*bg); len(m) > 0 {
 			log.Print(say.F("还缺系统授权：%s。请在「系统设置 → 隐私与安全性」里允许 HopHome，然后重新运行", strings.Join(m, "、")))
 		}
+		if yes, granted, err := desk.Wayland(); err != nil {
+			log.Print(say.Err(err))
+		} else if yes && !granted {
+			log.Print(say.T(consent))
+			go func() {
+				if err := desk.Permit(ctx); err != nil && ctx.Err() == nil {
+					log.Print(say.Err(err))
+				}
+			}()
+		}
 		h := host.New(st)
 		if len(c.Devices) == 0 && !*bg {
 			go func() {
@@ -196,6 +207,9 @@ func run(cmd string, args []string, st *host.Store) error {
 			for _, x := range append(b, w...) {
 				fmt.Println("! " + x)
 			}
+		}
+		if yes, granted, err := desk.Wayland(); yes && !granted && err == nil {
+			fmt.Println(say.T(consent))
 		}
 		p, err := install(st)
 		if err != nil {
@@ -295,6 +309,8 @@ func run(cmd string, args []string, st *host.Store) error {
 	}
 	return nil
 }
+
+const consent = "屏幕上会出现系统的授权窗口。请选好要远程的屏幕，打开「允许远程交互」，再点「共享」。只要同意一次"
 
 func setup(fs *flag.FlagSet, args []string, st *host.Store) error {
 	rs := fs.String("relay", "", say.T("中继地址，多个用逗号分开。填了就只用这些，不用名单；填 none 改回用名单"))

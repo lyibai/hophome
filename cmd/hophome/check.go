@@ -31,13 +31,18 @@ func desktopProblems() (bad, warn []string) {
 	if runtime.GOOS != "linux" {
 		return
 	}
-	switch {
-	case os.Getenv("XDG_SESSION_TYPE") == "wayland" || os.Getenv("WAYLAND_DISPLAY") != "":
-		bad = append(bad, say.T("现在用的是 Wayland 桌面，还不支持。请在登录界面改选 X11（Xorg）"))
-	case os.Getenv("DISPLAY") == "":
-		bad = append(bad, say.T("没有找到图形桌面。请登录到桌面以后再运行"))
+	need := [][2]string{{"parec", "没有 pulseaudio-utils，听不到声音"}}
+	if yes, granted, err := desk.Wayland(); err != nil {
+		bad = append(bad, say.Err(err))
+	} else if yes && !granted {
+		warn = append(warn, say.T("还没有存下 Wayland 的长期授权。请在这台电脑的屏幕上同意一次。有些较旧的桌面每次登录后都要同意"))
+	} else if !yes {
+		need = append(need, [2]string{"xclip", "没有 xclip，剪贴板不能同步"})
+		if os.Getenv("DISPLAY") == "" {
+			bad = append(bad, say.T("没有找到图形桌面。请登录到桌面以后再运行"))
+		}
 	}
-	for _, x := range [][2]string{{"xclip", "没有 xclip，剪贴板不能同步"}, {"parec", "没有 pulseaudio-utils，听不到声音"}} {
+	for _, x := range need {
 		if _, err := exec.LookPath(x[0]); err != nil {
 			warn = append(warn, say.T(x[1]))
 		}

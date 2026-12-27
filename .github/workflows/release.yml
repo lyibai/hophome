@@ -22,7 +22,7 @@ jobs:
             deps/mac-arm64
             deps/mac-amd64
           key: deps-${{ hashFiles('build.sh', 'mac/stubs.py') }}
-      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends gcc pkg-config cmake make nasm git curl g++-mingw-w64-x86-64-posix libaom-dev libvpx-dev libopus-dev libx11-dev libxext-dev libxtst-dev libxfixes-dev libxdamage-dev libxrandr-dev python3-venv
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends gcc pkg-config cmake make nasm git curl g++-mingw-w64-x86-64-posix libaom-dev libvpx-dev libopus-dev libx11-dev libxext-dev libxtst-dev libxfixes-dev libxdamage-dev libxrandr-dev libpipewire-0.3-dev python3-venv
       - run: python3 -m venv /tmp/zig && /tmp/zig/bin/pip install -q ziglang==0.17.1
       - run: for t in linux relay windows mac-arm64 mac-amd64; do ./build.sh $t; done
         env:

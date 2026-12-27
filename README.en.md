@@ -44,13 +44,13 @@ hophome setup -relay https://relay.example.com
 hophome install                             # then scan the QR code
 ```
 
-HopHome then starts whenever you log in. It runs as your user, without administrator rights, so the computer must be logged in. On a Mac, allow Screen Recording and Accessibility in System Settings → Privacy & Security.
+HopHome then starts whenever you log in. It runs as your user, without administrator rights, so the computer must be logged in. On a Wayland desktop the system asks once: choose the display, turn on "Allow Remote Interaction" (it is off by default) and click "Share". On a Mac, allow Screen Recording and Accessibility in System Settings → Privacy & Security.
 
 If you cannot connect, run `hophome check`: it checks each step and says what is wrong. Run `hophome -h` for all commands. The interface follows your system language.
 
 ## Status
 
-- Linux (X11) hosts work and are covered by automated tests. Wayland is not supported.
+- Linux (X11) hosts work and are covered by automated tests. GNOME 46 on Wayland has also been tested: screen, keyboard and mouse, clipboard, two displays and display scaling. KDE uses the same standard interface but has **not been tried**. Sway, Hyprland and similar desktops offer no interface for remote control.
 - Windows hosts are run automatically on GitHub's Windows Server 2025 machines: screen, mouse, keyboard, clipboard, files, terminal, direct connection and starting in the background all work. They have **not been tried on a home Windows 10 or 11 computer**, and sound could not be tested because those machines have no audio device. The lock screen and administrator prompts cannot be controlled.
 - macOS 13+ hosts are run automatically on GitHub's macOS 15 (Apple silicon) machines, where the same things and sound work. The permission steps have **not been tried on an ordinary user's Mac**, and the Intel build has only been compiled. The build is not signed by an Apple developer account, so macOS blocks it the first time.
 - The web page is run in Chromium, Firefox and WebKit (Safari's engine), and on an emulated phone. Real iPhones, iPads and Android phones have not been tried.

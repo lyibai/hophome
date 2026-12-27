@@ -8,6 +8,7 @@ require (
 	github.com/coder/websocket v1.8.17
 	github.com/creack/pty v1.1.24
 	github.com/flynn/noise v1.1.0
+	github.com/godbus/dbus/v5 v5.2.4
 	github.com/huin/goupnp v1.3.1
 	github.com/pion/datachannel v1.6.4
 	github.com/pion/ice/v4 v4.4.10

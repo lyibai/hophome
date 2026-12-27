@@ -48,7 +48,7 @@
 需要 Go 1.26 或更新版本。在 Debian 或 Ubuntu 上：
 
 ```sh
-sudo apt install gcc pkg-config libaom-dev libvpx-dev libopus-dev libx11-dev libxext-dev libxtst-dev libxfixes-dev libxdamage-dev libxrandr-dev xclip pulseaudio-utils
+sudo apt install gcc pkg-config libaom-dev libvpx-dev libopus-dev libx11-dev libxext-dev libxtst-dev libxfixes-dev libxdamage-dev libxrandr-dev libpipewire-0.3-dev xclip pulseaudio-utils
 ./build.sh linux       # 被远程的 Linux 电脑
 ./build.sh relay       # 只跑中继的服务器，不需要图形和编码库
 ./build.sh windows     # 下面三个可选，都在 Linux 上编译，需要的工具见 build.sh 开头
@@ -86,7 +86,9 @@ hophome install
 
 装好后会显示二维码。用手机扫，或把链接复制到另一台电脑的浏览器里，就配对好了。二维码只能用一次，10 分钟内有效。
 
-以后登录这台电脑，HopHome 就会自动运行。它以当前用户的身份运行，不需要管理员权限，所以要登录以后才能远程。Mac 第一次使用要在「系统设置 → 隐私与安全性」里允许录屏和辅助功能。
+以后登录这台电脑，HopHome 就会自动运行。它以当前用户的身份运行，不需要管理员权限，所以要登录以后才能远程。Linux 的 Wayland 桌面第一次会弹出系统的授权窗口：选好屏幕，打开「允许远程交互」（默认是关着的），再点「共享」。以后不会再问；有些较旧的桌面每次登录后都要同意一次。有人远程时，桌面顶上会一直显示「正在共享」，点它就能停止。
+
+Mac 第一次使用要在「系统设置 → 隐私与安全性」里允许录屏和辅助功能。
 
 ### 4. 平时怎么用
 
@@ -110,7 +112,8 @@ hophome install
 
 | | 状态 |
 |---|---|
-| 远程 Linux 电脑（X11） | 可用，自动测试覆盖。Wayland 还不支持 |
+| 远程 Linux 电脑（X11） | 可用，自动测试覆盖 |
+| 远程 Linux 电脑（Wayland） | 在 GNOME 46 的真实桌面上测过：画面、键鼠、中文、剪贴板、两块屏幕、屏幕缩放。KDE 按同一套标准接口应当能用，**还没试过**。Sway、Hyprland 这类桌面没有提供远程操作的接口，用不了。锁屏时能不能操作还没测 |
 | 远程 Windows 电脑 | 在 GitHub 的 Windows Server 2025 机器上自动试跑，下面列的都能用。**还没有在家用的 Windows 10、11 上试过**，声音也没测到，因为那台机器没有声卡。锁屏和管理员确认窗口操作不了 |
 | 远程 Mac 电脑（macOS 13 起） | 在 GitHub 的 macOS 15（Apple 芯片）机器上自动试跑，下面列的都能用。**还没有在普通用户的 Mac 上走过授权的步骤**，Intel 芯片的只编译过。没有苹果的开发者签名，第一次打开会被系统拦住 |
 | 用浏览器操作 | 在 Chromium、Firefox 和 WebKit（Safari 的内核）上自动试跑，手机触屏是模拟的。真的 iPhone、iPad 和安卓手机还没试过 |

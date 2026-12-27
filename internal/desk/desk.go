@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"log"
 	"math"
 	"runtime"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/lyibai/hophome/internal/platform"
+	"github.com/lyibai/hophome/internal/say"
 	"github.com/lyibai/hophome/internal/wire"
 )
 
@@ -88,9 +90,30 @@ func (d *desktop) json(v any) error {
 	return d.send(append([]byte{wire.JSON}, b...))
 }
 
+// Keep 系统给的授权票存在哪个目录
+func Keep(dir string) { platform.StateDir = dir }
+
+// Wayland 现在是不是 Wayland 桌面；granted 是有没有拿到长期授权，err 是这个桌面为什么不能远程
+func Wayland() (yes, granted bool, err error) {
+	if !platform.Wayland() {
+		return false, true, nil
+	}
+	return true, platform.Permitted(), platform.PortalOK()
+}
+
+// Permit 趁有人在电脑前，先让系统弹出授权窗口。只有 Wayland 桌面需要
+func Permit(ctx context.Context) error {
+	if !platform.Wayland() {
+		return nil
+	}
+	return platform.Permit(ctx, func(err error) { log.Print(say.Err(err)); Notify("HopHome", say.Err(err)) })
+}
+
 // Run 跑一次远程桌面，通道断开或 ctx 结束时返回
 func Run(ctx context.Context, conn Conn, o Opts) {
 	useDesktopEnv()
+	platform.Begin()
+	defer platform.End()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	d := &desktop{conn: conn, ctx: ctx, opts: o, flight: map[uint32]sent{}, wake: make(chan struct{}, 1), tier: "balanced", fps: 30, pressed: map[string]bool{}, minRTT: 80 * time.Millisecond, bw: 400_000}

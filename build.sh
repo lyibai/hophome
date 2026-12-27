@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 构建 HopHome。用法：./build.sh linux | relay | windows | mac-arm64 | mac-amd64
-# linux：用系统自带的编码库（Debian/Ubuntu：golang gcc pkg-config libaom-dev libvpx-dev libopus-dev libx11-dev libxext-dev libxtst-dev libxfixes-dev libxdamage-dev libxrandr-dev）
+# linux：用系统自带的编码库（Debian/Ubuntu：golang gcc pkg-config libaom-dev libvpx-dev libopus-dev libx11-dev libxext-dev libxtst-dev libxfixes-dev libxdamage-dev libxrandr-dev libpipewire-0.3-dev）
 # relay：只有中继和名单工具，没有远程桌面，不需要任何编码库
 # 其他：在 Linux 上交叉编译。第一次会从官方源码编译 libaom、libvpx 和 libopus，之后复用 deps/（需要 cmake make nasm git curl）
 #   windows 还需要 g++-mingw-w64-x86-64-posix

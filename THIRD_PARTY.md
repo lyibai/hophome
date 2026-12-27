@@ -14,10 +14,11 @@
 | pion/* | 直连 | MIT |
 | coder/websocket | WebSocket | ISC |
 | creack/pty | Linux 和 macOS 的终端 | MIT |
+| godbus/dbus | Wayland 桌面的授权、键鼠和剪贴板 | BSD-2-Clause |
 | huin/goupnp | 请路由器打开端口（UPnP） | BSD-2-Clause |
 | rsc.io/qr | 二维码 | BSD-3-Clause |
 | golang.org/x/*、google/uuid、wlynxg/anet、Go 标准库 | 基础库 | BSD-3-Clause |
 | Zig 自带的运行时（compiler-rt、libc++） | Mac 版静态链接的运行时，只在编译时用到 Zig | MIT、Apache-2.0 带 LLVM 例外 |
 | mingw-w64、winpthreads、libgcc | Windows 版静态链接的运行时 | 公有领域、MIT、GPL 带运行时例外 |
 
-Linux 版动态链接系统里的 libaom、libvpx、Opus 和 X11，不随本仓库分发。
+Linux 版动态链接系统里的 libaom、libvpx、Opus 和 X11，用 Wayland 时还会加载系统里的 PipeWire（MIT），都不随本仓库分发。
