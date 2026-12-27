@@ -70,7 +70,7 @@ func startHost(t *testing.T, url string) (*Store, *Config) {
 		t.Fatal(err)
 	}
 	h := New(st)
-	h.Notify = func(string, string) {}
+	h.Notify = func(string, string, bool) {}
 	h.Desktop = func(ctx context.Context, c desk.Conn, o desk.Opts) {
 		for {
 			b, err := c.Recv(ctx)
@@ -87,7 +87,20 @@ func startHost(t *testing.T, url string) (*Store, *Config) {
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { h.Run(ctx); close(done) }()
-	t.Cleanup(func() { stop(); <-done })
+	t.Cleanup(func() {
+		stop()
+		<-done
+		for range 200 { // 会话收尾时还会写连接记录
+			h.mu.Lock()
+			n := len(h.live)
+			h.mu.Unlock()
+			if n == 0 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(50 * time.Millisecond)
+	})
 	for range 200 {
 		ws, err := Dial(t.Context(), url, "/v1/to/"+c.Mailbox())
 		if err != nil {
@@ -340,7 +353,7 @@ func TestDirectAndOwnRelay(t *testing.T) { // 直连，再经自己的另一台�
 	_, via := paired(t, url, c2)
 	v.Signal(signal{T: "desktop"})
 	add := func(id byte, kind string) (string, func(string) error) {
-		o, fin, err := link.Offer(t.Context(), nil, func(p link.Pipe, pump func(func([]byte), func())) { pump(v.Add(id, kind, p)) })
+		o, fin, err := (&link.Net{}).Offer(t.Context(), nil, func(p link.Pipe, pump func(func([]byte), func())) { pump(v.Add(id, kind, p)) })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -348,7 +361,7 @@ func TestDirectAndOwnRelay(t *testing.T) { // 直连，再经自己的另一台�
 	}
 	has := func(kind string) {
 		t.Helper()
-		for range 400 {
+		for range 700 {
 			if k, r := v.Path(); k == kind && r > 0 {
 				return
 			}

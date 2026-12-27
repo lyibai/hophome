@@ -7,10 +7,13 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,8 +23,14 @@ import (
 
 	"github.com/lyibai/hophome/internal/desk"
 	"github.com/lyibai/hophome/internal/e2e"
+	"github.com/lyibai/hophome/internal/files"
 	"github.com/lyibai/hophome/internal/link"
+	"github.com/lyibai/hophome/internal/power"
 	"github.com/lyibai/hophome/internal/relay"
+	"github.com/lyibai/hophome/internal/roster"
+	"github.com/lyibai/hophome/internal/shell"
+
+	"github.com/lyibai/hophome/internal/say"
 )
 
 func public(seed []byte) ([]byte, error) {
@@ -35,52 +44,144 @@ func public(seed []byte) ([]byte, error) {
 // Host 常驻程序
 type Host struct {
 	Store   *Store
-	Desktop func(context.Context, desk.Conn, desk.Opts) // 测试时可以换掉
-	Notify  func(title, msg string)
+	Desktop func(context.Context, desk.Conn, desk.Opts) // 测试时可以换掉；装成 Windows 系统服务时，这三样交给别的进程
+	Files   func(context.Context, desk.Conn)
+	Shell   func(context.Context, desk.Conn)
+	Notify  func(title, msg string, urgent bool)
+	Ask     func(name string) bool // 临时协助：每次都要当面同意。不为空时，配对过的设备不会被记住
+
+	net     *link.Net
+	relays  map[string]context.CancelFunc
+	tickets map[string]*ticket
 
 	mu   sync.Mutex
 	live map[*link.Session]Device
 	door chan struct{} // 同时应门的数量，防止有人不停敲门拖垮这台电脑
 }
 
-func New(s *Store) *Host {
-	return &Host{Store: s, Desktop: desk.Run, Notify: desk.Notify, live: map[*link.Session]Device{}, door: make(chan struct{}, 32)}
+// ticket 一个已有的会话，正等着从另一台中继再接一条线路进来
+type ticket struct {
+	s  *link.Session
+	id byte
+	at time.Time
 }
 
-// Run 在每台中继上挂号，直到 ctx 结束
+func New(s *Store) *Host {
+	return &Host{Store: s, net: &link.Net{}, relays: map[string]context.CancelFunc{}, tickets: map[string]*ticket{}, Desktop: desk.Run, Files: func(c context.Context, s desk.Conn) { files.Run(c, s) }, Shell: func(c context.Context, s desk.Conn) { shell.Run(c, s) }, Notify: desk.Notify, live: map[*link.Session]Device{}, door: make(chan struct{}, 32)}
+}
+
+// Run 在几台中继上挂号，直到 ctx 结束。坏一台不影响，配置或名单变了会跟着换
 func (h *Host) Run(ctx context.Context) error {
 	c, err := h.Store.Load()
 	if err != nil {
 		return err
 	}
-	if len(c.Relays) == 0 {
+	if len(c.Relays) == 0 && len(c.Sources()) == 0 {
 		return errors.New("还没有设置中继，请先运行：hophome setup")
 	}
-	var wg sync.WaitGroup
-	for _, r := range c.Relays {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for back := time.Second; ctx.Err() == nil; back = min(back*2, 30*time.Second) {
-				t := time.Now()
-				err := h.serve(ctx, r)
-				if ctx.Err() != nil {
-					return
-				}
-				log.Printf("和中继 %s 断开：%v", r, err)
-				if time.Since(t) > time.Minute {
-					back = time.Second
-				}
-				select {
-				case <-ctx.Done():
-				case <-time.After(back):
-				}
-			}
-		}()
+	if c.Port > 0 {
+		n, err := link.OpenPort(ctx, c.Port)
+		if err != nil {
+			log.Print(say.F("没能请路由器打开端口，继续用普通方式直连：%s", say.Err(err)))
+		}
+		if n != nil {
+			h.net = n
+			defer n.Close()
+		}
 	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	go h.watch(ctx)
-	wg.Wait()
-	return ctx.Err()
+	h.pick(ctx, c)
+	for next := time.Now().Add(6 * time.Hour); ; {
+		if c, err := h.Store.Load(); err == nil {
+			h.keep(ctx, &wg, c.At())
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(3 * time.Second):
+		}
+		c, err := h.Store.Load()
+		if err == nil && (time.Now().After(next) || (len(c.At()) == 0 && time.Now().After(next.Add(-6*time.Hour+time.Minute)))) {
+			h.pick(ctx, c)
+			next = time.Now().Add(6 * time.Hour)
+		}
+	}
+}
+
+// keep 让正在挂号的中继和 want 一致
+func (h *Host) keep(ctx context.Context, wg *sync.WaitGroup, want []string) {
+	for r, stop := range h.relays {
+		if !slices.Contains(want, r) {
+			stop()
+			delete(h.relays, r)
+		}
+	}
+	for _, r := range want {
+		if h.relays[r] != nil {
+			continue
+		}
+		c, stop := context.WithCancel(ctx)
+		h.relays[r] = stop
+		wg.Add(1)
+		go func() { defer wg.Done(); h.hang(c, r) }()
+	}
+}
+
+func (h *Host) hang(ctx context.Context, r string) {
+	for back := time.Second; ctx.Err() == nil; back = min(back*2, 30*time.Second) {
+		t := time.Now()
+		err := h.serve(ctx, r)
+		if ctx.Err() != nil {
+			return
+		}
+		log.Print(say.F("和中继 %s 断开：%s", r, say.Err(err)))
+		if time.Since(t) > time.Minute {
+			back = time.Second
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(back):
+		}
+	}
+}
+
+// Entries 几份名单合在一起
+func Entries(ctx context.Context, st *Store, c *Config) (es []roster.Entry) {
+	for _, s := range c.Sources() {
+		l, err := roster.Fetch(ctx, s, filepath.Join(st.Dir, fmt.Sprintf("list-%x.json", s.Key[:min(4, len(s.Key))])))
+		if err != nil {
+			log.Print(say.Err(err))
+			continue
+		}
+		for _, e := range l.Relays {
+			if !slices.ContainsFunc(es, func(x roster.Entry) bool { return x.URL == e.URL }) {
+				es = append(es, e)
+			}
+		}
+	}
+	return
+}
+
+// pick 从名单里挑中继：两台按规则算，操作端不用问也知道；两台挑最快的
+func (h *Host) pick(ctx context.Context, c *Config) {
+	if len(c.Relays) > 0 {
+		return
+	}
+	es := Entries(ctx, h.Store, c)
+	if len(es) == 0 {
+		return
+	}
+	use := []string{}
+	for _, e := range append(roster.ByRule(c.Mailbox(), es, 2), roster.Nearest(ctx, es, 2)...) {
+		if !slices.Contains(use, e.URL) {
+			use = append(use, e.URL)
+		}
+	}
+	if !slices.Equal(use, c.Using) {
+		h.Store.Edit(func(c *Config) error { c.Using = use; return nil })
+	}
 }
 
 // watch 配置里移除了设备或收紧了权限，正在进行的连接立刻断开
@@ -97,7 +198,7 @@ func (h *Host) watch(ctx context.Context) {
 		}
 		h.mu.Lock()
 		for s, d := range h.live {
-			if n := c.Find(d.Key); n == nil || n.ViewOnly != d.ViewOnly || n.NoClip != d.NoClip || n.Bridge != d.Bridge {
+			if n := c.Find(d.Key); h.Ask == nil && (n == nil || !n.same(d)) {
 				s.Close(errors.New("权限已收回或改变"))
 			}
 		}
@@ -153,12 +254,12 @@ func (h *Host) serve(ctx context.Context, base string) error {
 		switch {
 		case m.Nonce != "":
 			k := c.Rendezvous()
-			b, _ := json.Marshal(map[string][]byte{"K": k.Public().(ed25519.PublicKey), "S": ed25519.Sign(k, relay.Proof(u.Host, m.Nonce))})
+			b, _ := json.Marshal(map[string]any{"K": []byte(k.Public().(ed25519.PublicKey)), "S": ed25519.Sign(k, relay.Proof(u.Host, m.Nonce)), "V": c.Vouch})
 			if err := ws.Write(ctx, websocket.MessageText, b); err != nil {
 				return err
 			}
 		case m.T == "ok":
-			log.Printf("已连上中继 %s", base)
+			log.Print(say.F("已连上中继 %s", base))
 			go beat(ctx, ws, stop)
 		case m.T == "knock":
 			select {
@@ -169,7 +270,7 @@ func (h *Host) serve(ctx context.Context, base string) error {
 			go func() {
 				defer func() { <-h.door }()
 				if err := h.answer(context.WithoutCancel(ctx), base, m.C); err != nil {
-					log.Printf("有一次连接没有成功：%v", err)
+					log.Print(say.F("有一次连接没有成功：%s", say.Err(err)))
 				}
 			}()
 		}
@@ -193,6 +294,23 @@ func beat(ctx context.Context, ws *websocket.Conn, stop func()) {
 	}
 }
 
+const joinMore = 0x12 // [0x12][32 字节票]：不是新会话，是给已有的会话再加一条线路
+
+// more 对方从另一台中继再接一条线路进来。票是在加密会话里给的，只能用一次；
+// 光有票也没有用，之后每一帧仍要用会话的密钥加密
+func (h *Host) more(ctx context.Context, ws *websocket.Conn, key string) error {
+	h.mu.Lock()
+	t := h.tickets[key]
+	delete(h.tickets, key)
+	h.mu.Unlock()
+	if t == nil || time.Since(t.at) > time.Minute {
+		return errUnknown
+	}
+	recv, gone := t.s.Add(t.id, "relay", link.WS(ctx, ws))
+	link.Pump(ctx, ws, recv, gone)
+	return nil
+}
+
 type hello struct {
 	Name string `json:"name"`
 }
@@ -214,6 +332,9 @@ func (h *Host) answer(ctx context.Context, base, token string) error {
 	if err != nil {
 		return err
 	}
+	if len(b) == 33 && b[0] == joinMore {
+		return h.more(ctx, ws, string(b[1:]))
+	}
 	c, err := h.Store.Load()
 	if err != nil {
 		return err
@@ -227,7 +348,7 @@ func (h *Host) answer(ctx context.Context, base, token string) error {
 		return errUnknown
 	}
 	dev := c.Find(q.Peer)
-	if q.Mode == e2e.Connect && dev == nil {
+	if q.Mode == e2e.Connect && (dev == nil || h.Ask != nil) {
 		return errUnknown // 不告诉对方原因
 	}
 	pre, _ := json.Marshal(hello{c.Name})
@@ -245,7 +366,7 @@ func (h *Host) answer(ctx context.Context, base, token string) error {
 	select { // 第一条握手可能是录下来重放的，配对口令也要到这时才证明对方真的有
 	case <-s.Proved():
 	case <-s.Done():
-		return s.Err()
+		return nil // 对方同时试了几台中继，只用最先通的那台
 	case <-time.After(10 * time.Second):
 		return errors.New("对方没有继续")
 	}
@@ -282,7 +403,18 @@ func (h *Host) pair(key, psk []byte, name string) (*Device, error) {
 		if c.Invite == nil || !bytes.Equal(c.Invite.Secret, psk) || time.Now().After(c.Invite.Until) {
 			return errUnknown
 		}
-		d = Device{Key: key, Name: clean(name), ViewOnly: c.Invite.ViewOnly, Bridge: true, Added: time.Now()}
+		d = Device{Key: key, Name: clean(name), ViewOnly: c.Invite.ViewOnly, Bridge: h.Ask == nil, Added: time.Now(), Seen: time.Now()}
+		if by := c.Invite.By; by != nil {
+			now := c.Find(by.Key) // 发出以后又收紧了权限，按现在的算
+			if now == nil || now.ViewOnly {
+				return errUnknown
+			}
+			d.NoClip, d.NoFiles, d.NoShell, d.Bridge = now.NoClip, now.NoFiles, now.NoShell, now.Bridge
+		}
+		if h.Ask != nil { // 临时协助不记住对方，口令同样只能用一次
+			c.Invite = nil
+			return nil
+		}
 		if o := c.Find(key); o != nil {
 			*o = d
 		} else {
@@ -294,28 +426,59 @@ func (h *Host) pair(key, psk []byte, name string) (*Device, error) {
 	if err != nil {
 		return nil, err
 	}
+	if h.Ask != nil {
+		if !h.Ask(d.Name) {
+			return nil, errors.New("没有同意这次协助")
+		}
+		return &d, nil
+	}
 	h.Store.Log(d, "配对")
-	log.Printf("新设备已配对：%s（%s）", d.Name, d.ID())
-	h.Notify("一跳到家", "新设备已配对："+d.Name+"。如果不是你操作的，请马上移除它。")
+	h.mu.Lock()
+	for s, x := range h.live { // 正连着的其他设备马上就知道
+		if !x.ViewOnly {
+			go s.Signal(map[string]any{"t": "news", "new": []any{brief(d, nil)}})
+		}
+	}
+	h.mu.Unlock()
+	log.Print(say.F("新设备已配对：%s（%s）", d.Name, d.ID()))
+	h.Notify("HopHome", say.F("新设备已配对：%s。如果不是你操作的，请马上移除它。", d.Name), true)
 	return &d, nil
 }
 
 type signal struct {
-	T      string `json:"t"`
-	ID     byte   `json:"id,omitempty"`
-	Kind   string `json:"kind,omitempty"`
-	SDP    string `json:"sdp,omitempty"`
-	Offer  string `json:"offer,omitempty"`
-	Answer string `json:"answer,omitempty"`
+	T      string   `json:"t"`
+	ID     byte     `json:"id,omitempty"`
+	Kind   string   `json:"kind,omitempty"`
+	SDP    string   `json:"sdp,omitempty"`
+	Offer  string   `json:"offer,omitempty"`
+	Answer string   `json:"answer,omitempty"`
+	Ticket []byte   `json:"ticket,omitempty"`
+	Device string   `json:"device,omitempty"`
+	Macs   []string `json:"macs,omitempty"`
+}
+
+// brief 给已配对的设备看的名单，不含公钥
+func brief(d Device, me []byte) map[string]any {
+	return map[string]any{"id": d.ID(), "name": d.Name, "view": d.ViewOnly, "added": d.Added.UnixMilli(), "me": bytes.Equal(d.Key, me)}
 }
 
 func (h *Host) session(ctx context.Context, s *link.Session, d Device, c *Config) error {
 	h.mu.Lock()
 	h.live[s] = d
 	h.mu.Unlock()
-	defer func() { h.mu.Lock(); delete(h.live, s); h.mu.Unlock() }()
-	start := make(chan struct{}, 1)
-	bridges := link.Bridges{ICE: c.STUN}
+	defer func() {
+		h.mu.Lock()
+		delete(h.live, s)
+		for k, t := range h.tickets {
+			if t.s == s {
+				delete(h.tickets, k)
+			}
+		}
+		h.mu.Unlock()
+	}()
+	start := make(chan string, 1)
+	stun := c.stun()
+	bridges := link.Bridges{ICE: stun, Net: h.net}
 	defer bridges.Close()
 	s.Listen(func(b json.RawMessage) {
 		var m signal
@@ -323,22 +486,81 @@ func (h *Host) session(ctx context.Context, s *link.Session, d Device, c *Config
 			return
 		}
 		switch m.T {
-		case "desktop":
+		case "desktop", "files", "shell":
 			select {
-			case start <- struct{}{}:
+			case start <- m.T:
 			default:
 			}
+		case "join": // 准备从另一台中继再接一条线路
+			if m.ID == 0 || len(m.Ticket) != 32 {
+				return
+			}
+			h.mu.Lock()
+			if n := 0; true {
+				for k, t := range h.tickets {
+					if time.Since(t.at) > time.Minute {
+						delete(h.tickets, k)
+					} else if t.s == s {
+						n++
+					}
+				}
+				if n < 4 {
+					h.tickets[string(m.Ticket)] = &ticket{s, m.ID, time.Now()}
+				}
+			}
+			h.mu.Unlock()
+			s.Signal(signal{T: "join", ID: m.ID})
+		case "devices", "remove": // 丢了一台设备时，用另一台把它移除
+			if d.ViewOnly || h.Ask != nil {
+				return
+			}
+			if m.T == "remove" {
+				if err := h.Store.Remove(m.Device); err == nil {
+					h.Store.Log(d, "移除了设备："+m.Device)
+					log.Print(say.F("%s 移除了设备 %s", d.Name, m.Device))
+				}
+			}
+			n, err := h.Store.Load()
+			if err != nil {
+				return
+			}
+			l := []any{}
+			for _, x := range n.Devices {
+				l = append(l, brief(x, d.Key))
+			}
+			s.Signal(map[string]any{"t": "devices", "list": l})
+		case "invite": // 人不在电脑旁边时，用已配对的设备再加一台
+			if d.ViewOnly || h.Ask != nil {
+				return
+			}
+			n, err := h.Store.InviteBy(d.Key, 10*time.Minute)
+			if err != nil {
+				return
+			}
+			h.Store.Log(d, "请另一台设备配对")
+			s.Signal(map[string]any{"t": "invite", "link": n.Link()})
 		case "offer": // 直连，或经对方自己的另一台电脑
 			if m.ID == 0 || (m.Kind != "direct" && m.Kind != "own") {
 				return
 			}
 			go func() {
-				a, err := link.Answer(ctx, s, m.ID, m.Kind, m.SDP, c.STUN)
+				a, err := h.net.Answer(ctx, s, m.ID, m.Kind, m.SDP, stun)
 				if err != nil {
-					log.Printf("直连没有成功：%v", err)
+					log.Print(say.F("直连没有成功：%s", say.Err(err)))
 					return
 				}
 				s.Signal(signal{T: "answer", ID: m.ID, SDP: a})
+			}()
+		case "wake": // 叫醒同一个网络里睡着的另一台
+			if d.ViewOnly || !d.Bridge {
+				return
+			}
+			go func() {
+				n := power.Wake(m.Macs)
+				if n > 0 {
+					h.Store.Log(d, "请这台电脑叫醒另一台")
+				}
+				s.Signal(map[string]any{"t": "woke", "ok": n > 0})
 			}()
 		case "bridge": // 借这台电脑的网络：只在两头之间转发密文，不能访问这里的内网
 			if !d.Bridge || m.ID == 0 {
@@ -358,17 +580,55 @@ func (h *Host) session(ctx context.Context, s *link.Session, d Device, c *Config
 			bridges.Finish(m.ID, m.SDP)
 		}
 	})
-	s.Signal(map[string]any{"t": "ready", "name": c.Name, "os": runtime.GOOS, "stun": c.STUN, "view": d.ViewOnly, "bridge": d.Bridge})
+	canFiles, canShell := !d.ViewOnly && !d.NoFiles && h.Ask == nil, !d.ViewOnly && !d.NoShell && h.Ask == nil
+	r := map[string]any{"t": "ready", "name": c.Name, "os": runtime.GOOS, "stun": stun, "view": d.ViewOnly, "bridge": d.Bridge, "files": canFiles, "shell": canShell, "relays": c.At()}
+	if l := c.Sources(); l != nil {
+		r["lists"] = l
+	}
+	if h.Ask == nil && !d.ViewOnly { // 睡着以后，对方可以请同一个网络里的另一台叫醒它
+		r["macs"], r["wake"] = power.Macs(), d.Bridge
+	}
+	if h.Ask == nil {
+		fresh := []any{}
+		h.Store.Edit(func(c *Config) error {
+			me := c.Find(d.Key)
+			if me == nil {
+				return errUnknown
+			}
+			for _, x := range c.Devices {
+				if !d.ViewOnly && x.Added.After(me.Seen) && !bytes.Equal(x.Key, d.Key) {
+					fresh = append(fresh, brief(x, nil))
+				}
+			}
+			me.Seen = time.Now()
+			return nil
+		})
+		r["new"] = fresh
+	}
+	s.Signal(r)
+	what := ""
 	select {
-	case <-start:
+	case what = <-start:
 	case <-s.Done():
 		return nil
 	}
-	h.Store.Log(d, "开始远程桌面")
-	log.Printf("%s（%s）正在远程这台电脑", d.Name, d.ID())
-	go h.Notify("一跳到家", d.Name+" 正在远程这台电脑")
-	h.Desktop(ctx, s, desk.Opts{ViewOnly: d.ViewOnly, NoClip: d.NoClip})
-	h.Store.Log(d, "结束远程桌面")
-	log.Printf("%s 的远程结束", d.Name)
+	run, name := map[string]func(){
+		"desktop": func() {
+			h.Desktop(ctx, s, desk.Opts{ViewOnly: d.ViewOnly, NoClip: d.NoClip || h.Ask != nil, NoSound: h.Ask != nil})
+		},
+		"files": func() { h.Files(ctx, s) },
+		"shell": func() { h.Shell(ctx, s) },
+	}[what], map[string]string{"desktop": "远程桌面", "files": "文件传输", "shell": "终端"}[what]
+	if (what == "files" && !canFiles) || (what == "shell" && !canShell) {
+		return errors.New("没有允许这台设备使用" + name)
+	}
+	h.Store.Log(d, "开始："+name)
+	log.Print(say.F("%s（%s）正在远程这台电脑：%s", d.Name, d.ID(), say.T(name)))
+	go h.Notify("HopHome", say.F("%s（%s）正在远程这台电脑：%s", d.Name, d.ID(), say.T(name)), false)
+	stop := power.Awake(what == "desktop") // 正在用的时候不要自己睡着
+	run()
+	stop()
+	h.Store.Log(d, "结束："+name)
+	log.Print(say.F("%s 的%s结束", d.Name, say.T(name)))
 	return nil
 }

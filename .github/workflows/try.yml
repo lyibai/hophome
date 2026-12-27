@@ -1,0 +1,109 @@
+# 在真的 Windows、Mac 和 Linux 系统上，用不同的浏览器内核试跑
+name: 试跑
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['cmd/**', 'internal/**', 'web/**', 'mac/**', 'build.sh', 'go.*', 'test/smoke.mjs', 'test/wayland.sh', '.github/workflows/try.yml']
+permissions:
+  contents: read
+concurrency:
+  group: try-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with: { go-version: '1.27.x', check-latest: true }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            deps/windows
+            deps/mac-arm64
+            deps/mac-amd64
+          key: deps-${{ hashFiles('build.sh', 'mac/stubs.py') }}
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends gcc pkg-config cmake make nasm git curl g++-mingw-w64-x86-64-posix libaom-dev libvpx-dev libopus-dev libx11-dev libxext-dev libxtst-dev libxfixes-dev libxdamage-dev libxrandr-dev libpipewire-0.3-dev python3-venv
+      - run: python3 -m venv /tmp/zig && /tmp/zig/bin/pip install -q ziglang==0.17.1
+      - run: for t in linux relay windows mac-arm64 mac-amd64; do ./build.sh $t; done
+        env: { ZIG: /tmp/zig/bin/python -m ziglang }
+      - name: 发布步骤空跑，用一次性的密钥签名，不发布
+        run: |
+          k=$RUNNER_TEMP/test.key; d=$RUNNER_TEMP/rel; h=dist/hophome-relay-linux-amd64; cp -r dist "$d"; (cd "$d" && sha256sum * > SHA256SUMS && sha256sum -c --quiet SHA256SUMS)
+          $h list keygen -out "$k"; $h release -key "$k" -version v0.0.1 "$d"; test -s "$d/release.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with: { name: dist, path: dist, retention-days: 7 }
+  try:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, file: hophome-windows-amd64.exe, browser: chromium }
+          - { os: windows-2025, file: hophome-windows-amd64.exe, browser: firefox }
+          - { os: macos-15, file: hophome-mac-arm64, browser: chromium }
+          - { os: macos-15, file: hophome-mac-arm64, browser: webkit }
+          - { os: macos-15-intel, file: hophome-mac-amd64, browser: chromium }
+          - { os: ubuntu-24.04, file: hophome-linux-amd64, browser: chromium }
+          - { os: ubuntu-24.04, file: hophome-linux-amd64, browser: firefox }
+          - { os: ubuntu-24.04, file: hophome-linux-amd64, browser: webkit }
+    name: ${{ matrix.os }} · ${{ matrix.browser }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: matrix.browser == 'chromium'
+        with: { go-version: '1.27.x', check-latest: true }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { name: dist, path: dist }
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends xvfb xterm xclip xdotool libaom3 libvpx9 libopus0 libxtst6 libxdamage1 libxrandr2 libxfixes3 pulseaudio-utils
+      - run: mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw" && npm init -y >/dev/null && npm i --silent playwright@1.63.0 && npx playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} ${{ matrix.browser }}
+      - if: matrix.browser == 'chromium'
+        run: CGO_ENABLED=0 go test $(go list ./internal/... | grep -Ev "/(desk|codec)$") # 这两个要用编码库，在检查里测
+      - run: |
+          export NODE_PATH="$RUNNER_TEMP/pw/node_modules"; chmod +x dist/*
+          if [ "$RUNNER_OS" = Linux ]; then export DISPLAY=:75 HOP_KEEP_DISPLAY=1; Xvfb :75 -screen 0 1280x800x24 -ac >/dev/null 2>&1 & sleep 2; xterm -bg blue & fi
+          sleep 1; node test/smoke.mjs "dist/${{ matrix.file }}" shots
+        if: always()
+        env: { BROWSER: '${{ matrix.browser }}', INSTALL: '1' }
+      - name: 查不到公网地址时也能直连
+        if: always() && matrix.browser == 'chromium'
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/pw/node_modules" DISPLAY=:75 HOP_KEEP_DISPLAY=1
+          if [ "$RUNNER_OS" = Linux ]; then Xvfb :75 -screen 0 1280x800x24 -ac >/dev/null 2>&1 & sleep 2; xterm -bg blue & sleep 1; fi
+          ok=0; me=$(node -p "Object.values(os.networkInterfaces()).flat().find(a => a.family === 'IPv4' && !a.internal).address"); for s in stun:192.0.2.1:3478 "stun:$me:9999"; do # 一个没有回应，一个直接拒绝
+            STUN=$s ONLY=direct BROWSER=chromium node test/smoke.mjs "dist/${{ matrix.file }}" || ok=1; done; exit $ok
+      - if: always() && runner.os == 'Windows' && matrix.browser == 'chromium'
+        name: 装成系统服务（会锁屏，放在最后）
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node test/system.mjs "dist/${{ matrix.file }}" shots-system
+      - if: always() && runner.os == 'Linux' && matrix.browser == 'firefox'
+        name: GNOME 的 Wayland 桌面
+        run: |
+          sudo apt-get install -yq --no-install-recommends gnome-shell xdg-desktop-portal-gnome pipewire wireplumber zenity dbus-user-session gsettings-desktop-schemas libglib2.0-bin >/dev/null
+          export NODE_PATH="$RUNNER_TEMP/pw/node_modules" WLOG="$PWD/wayland.log"
+          test/wayland.sh node test/smoke.mjs dist/hophome-linux-amd64 shots-wayland || { tail -60 wayland.log; exit 1; }
+        env: { BROWSER: firefox }
+      - if: always() && runner.os == 'Linux' && matrix.browser == 'chromium'
+        name: Sway 桌面
+        run: |
+          sudo apt-get install -yq --no-install-recommends sway foot wl-clipboard >/dev/null
+          export NODE_PATH="$RUNNER_TEMP/pw/node_modules" WLOG="$PWD/sway.log" DESK=sway SCREENS=2
+          test/wayland.sh node test/smoke.mjs dist/hophome-linux-amd64 shots-sway || { tail -40 sway.log; exit 1; }
+      - if: runner.os == 'Linux' && matrix.browser == 'firefox'
+        name: 中继装成服务再移除
+        run: |
+          trap 'journalctl -u hophome-relay --no-pager | tail -30' ERR; set -e
+          sudo dist/hophome-relay-linux-amd64 relay -install -listen 127.0.0.1:18500 -share no
+          for i in $(seq 20); do curl -fsS http://127.0.0.1:18500/v1/status && break; sleep 0.5; done
+          sudo systemctl restart hophome-relay; sleep 2; systemctl is-active hophome-relay; systemctl show -p User hophome-relay
+          sudo ls -l /var/lib/hophome-relay; sudo hophome-relay relay vouch 0123456789abcdef0123456789abcdef || true
+          sudo hophome-relay relay uninstall; ! systemctl is-active hophome-relay
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with: { name: 'shots-${{ matrix.os }}-${{ matrix.browser }}', path: shots, retention-days: 7, if-no-files-found: ignore }

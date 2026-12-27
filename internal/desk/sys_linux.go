@@ -26,11 +26,24 @@ func xclip(in string, args ...string) (string, bool) {
 	return string(b), err == nil
 }
 
-func getClipboard() string { s, _ := xclip("", "-o", "-selection", "clipboard"); return s }
+func getClipboard() string {
+	if s, ok := platform.ClipText(); ok {
+		return s
+	}
+	s, _ := xclip("", "-o", "-selection", "clipboard")
+	return s
+}
 
-func setClipboard(s string) { xclip(s, "-i", "-selection", "clipboard") }
+func setClipboard(s string) {
+	if !platform.SetClipText(s) {
+		xclip(s, "-i", "-selection", "clipboard")
+	}
+}
 
 func getClipboardImage() []byte {
+	if b, ok := platform.ClipPNG(); ok {
+		return b
+	}
 	s, _ := xclip("", "-o", "-selection", "clipboard", "-t", "image/png")
 	return []byte(s)
 }
@@ -76,7 +89,25 @@ func useDesktopEnv() {
 	}
 }
 
-func watchClipboard() (func() bool, func()) { return platform.WatchClipboard() }
+func watchClipboard() (func() bool, func()) {
+	x, stop := platform.WatchClipboard()
+	w := platform.ClipWatch()
+	return func() bool {
+		a := x()
+		if b, ok := w(); ok {
+			return b
+		}
+		return a
+	}, stop
+}
 
-// Notify 在这台电脑上弹出提示
-func Notify(title, msg string) { exec.Command("notify-send", "-u", "critical", title, msg).Run() }
+// Notify 在这台电脑上弹出提示。urgent 是要人看到并处理的，会一直留在屏幕上
+func Notify(title, msg string, urgent bool) {
+	u := "normal"
+	if urgent {
+		u = "critical"
+	}
+	exec.Command("notify-send", "-u", u, title, msg).Run()
+}
+
+func shut() bool { return false }

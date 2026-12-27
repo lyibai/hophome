@@ -1,4 +1,4 @@
-//go:build cgo && (linux || windows)
+//go:build cgo && (linux || windows || darwin)
 
 // Package platform 屏幕采集与输入注入（C 实现见 plat_linux.c / plat_windows.c）
 package platform
@@ -6,6 +6,7 @@ package platform
 /*
 #cgo linux LDFLAGS: -ldl -lX11 -lXext -lXtst -lXfixes -lXdamage -lXrandr
 #cgo windows LDFLAGS: -ld3d11 -ldxgi -lgdi32 -luser32 -lole32 -loleaut32 -luuid
+#cgo darwin LDFLAGS: -framework CoreFoundation -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework IOSurface -framework AppKit -framework Foundation -framework ScreenCaptureKit -lobjc
 #include "plat.h"
 #include <stdlib.h>
 */
@@ -25,6 +26,9 @@ type Display struct {
 }
 
 func Displays() []Display {
+	if Wayland() {
+		return wlDisplays()
+	}
 	var b [64]C.int
 	n := int(C.or_displays(&b[0], 16))
 	r := make([]Display, 0, n)
@@ -40,20 +44,27 @@ type Capture struct {
 	c          *C.or_cap
 	X, Y, W, H int
 	Kind       string
+	wl         wlFrames // Wayland 走另一条路
 }
 
 func OpenCapture(i int) (*Capture, error) {
+	if Wayland() {
+		return wlOpen(i)
+	}
 	c := C.or_cap_open(C.int(i))
 	if c == nil {
 		return nil, noCapture()
 	}
 	var x, y, w, h C.int
 	C.or_cap_size(c, &x, &y, &w, &h)
-	return &Capture{c, int(x), int(y), int(w), int(h), C.GoString(C.or_cap_kind(c))}, nil
+	return &Capture{c: c, X: int(x), Y: int(y), W: int(w), H: int(h), Kind: C.GoString(C.or_cap_kind(c))}, nil
 }
 
 // Next 返回 1=新画面 0=超时 -1=需重开
 func (c *Capture) Next(ms int) (int, unsafe.Pointer, int) {
+	if c.wl != nil {
+		return c.wl.next(ms)
+	}
 	var p *C.uint8_t
 	var st C.int
 	r := C.or_cap_next(c.c, C.int(ms), &p, &st)
@@ -68,15 +79,29 @@ type Cursor struct {
 }
 
 func (c *Capture) Cursor() Cursor {
+	if c.wl != nil {
+		return c.wl.cursor()
+	}
 	var o C.or_cursor
 	ch := C.or_cap_cursor(c.c, &o)
+	return toCursor(&o, ch != 0)
+}
+
+func toCursor(o *C.or_cursor, changed bool) Cursor {
 	r := Cursor{X: int(o.x), Y: int(o.y), HX: int(o.hx), HY: int(o.hy), W: int(o.w), H: int(o.h), Visible: o.visible != 0, ID: uint64(o.id)}
-	if ch != 0 && o.rgba != nil {
+	if changed && o.rgba != nil {
 		r.RGBA = C.GoBytes(unsafe.Pointer(o.rgba), o.w*o.h*4)
 	}
 	return r
 }
-func (c *Capture) Close() { C.or_cap_close(c.c); c.c = nil }
+func (c *Capture) Close() {
+	if c.wl != nil {
+		c.wl.close()
+		return
+	}
+	C.or_cap_close(c.c)
+	c.c = nil
+}
 
 // Modes 可选分辨率
 func Modes(disp int) [][2]int {
@@ -123,9 +148,23 @@ func InputSync() { C.or_input_sync() }
 func TextFocus() int { return int(C.or_text_focus()) }
 
 // FocusPID 正在接收键盘输入的窗口属于哪个进程，0 为未知
-func FocusPID() int      { return int(C.or_focus_pid()) }
-func MouseMove(x, y int) { C.or_mouse_move(C.int(x), C.int(y)) }
+func FocusPID() int { return int(C.or_focus_pid()) }
+func MouseMove(x, y int) {
+	if Wayland() {
+		if s := live(); s != nil {
+			s.move(x, y)
+		}
+		return
+	}
+	C.or_mouse_move(C.int(x), C.int(y))
+}
 func MouseButton(b int, down bool) {
+	if Wayland() {
+		if s := live(); s != nil {
+			s.button(b, down)
+		}
+		return
+	}
 	C.or_mouse_button(C.int(b), cb(down))
 }
 
@@ -143,10 +182,24 @@ func Touch(p [][4]int) bool {
 	}
 	return C.or_touch(&b[0], C.int(n)) != 0
 }
-func TouchClose()      { C.or_touch_close() }
-func Wheel(dx, dy int) { C.or_wheel(C.int(dx), C.int(dy)) }
-func Text(s string) {
-	for _, r := range s {
+func TouchClose() { C.or_touch_close() }
+func Wheel(dx, dy int) {
+	if Wayland() {
+		if s := live(); s != nil {
+			s.wheel(dx, dy)
+		}
+		return
+	}
+	C.or_wheel(C.int(dx), C.int(dy))
+}
+func Text(t string) {
+	if Wayland() {
+		if s := live(); s != nil {
+			s.text(t)
+		}
+		return
+	}
+	for _, r := range t {
 		C.or_text(C.uint32_t(r))
 	}
 }
@@ -154,6 +207,12 @@ func Key(code string, down bool) bool {
 	k := keycode(code)
 	if k == 0 {
 		return false
+	}
+	if Wayland() {
+		if s := live(); s != nil {
+			s.key(k, down)
+		}
+		return true
 	}
 	C.or_key(C.int(k), cb(down))
 	return true

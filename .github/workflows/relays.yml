@@ -1,0 +1,23 @@
+# 有人提交或修改中继时，逐台检查能不能用、是否符合准入要求。通过不等于收下，还要维护者看过再签名
+name: 检查中继
+on:
+  pull_request:
+    paths: ['relays/**']
+permissions:
+  contents: read
+concurrency:
+  group: relays-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  relays:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false, fetch-depth: 2 }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with: { go-version: '1.27.x', check-latest: true }
+      - run: |
+          git show HEAD^1:relays/entries.json > "$RUNNER_TEMP/old.json" || echo '[]' > "$RUNNER_TEMP/old.json"
+          CGO_ENABLED=0 go run ./cmd/hophome list check -base "$RUNNER_TEMP/old.json" relays/entries.json
+        env: { HOPHOME_LANG: zh }

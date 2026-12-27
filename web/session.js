@@ -1,9 +1,9 @@
 // 一次会话，和 internal/link 对应。操作端负责选线：每条线路一直测往返时间，挑最快的；断了就从另一条补发
 import { CONNECT, PAIR, DATA, CTL, handshake, cat } from './e2e.js';
-const enc = new TextEncoder(), dec = new TextDecoder(), CHUNK = 16384, FIN = 1, INNER = 2, EDGE = { direct: 0, own: 5, relay: 10 };
+const enc = new TextEncoder(), dec = new TextDecoder(), CHUNK = 16384, FIN = 1, INNER = 2, EDGE = { direct: 0, own: 5, relay: 10, hop: 15 };
 
 export class Session extends EventTarget {
-  constructor(crypt) { super(); this.c = crypt; this.paths = new Map(); this.cur = null; this.keep = new Map(); this.base = this.next = this.want = this.acked = 0; this.ahead = new Map(); this.acc = []; this.ctls = new Set(); this.top = 0; this.moved = Date.now(); this.t = setInterval(() => this.tick(), 2000); }
+  constructor(crypt) { super(); this.c = crypt; this.paths = new Map(); this.cur = null; this.keep = new Map(); this.base = this.next = this.want = this.acked = 0; this.ahead = new Map(); this.acc = []; this.ctls = new Set(); this.bad = new Set(); this.top = 0; this.moved = Date.now(); this.t = setInterval(() => this.tick(), 2000); }
   emit(t, d) { this.dispatchEvent(new CustomEvent(t, { detail: d })); }
   close(why = '') { if (this.dead) return; this.dead = true; clearInterval(this.t); for (const p of this.paths.values()) p.close(); this.paths.clear(); this.emit('close', why); }
 
@@ -41,7 +41,7 @@ export class Session extends EventTarget {
   signal(m) { this.write(INNER, enc.encode(JSON.stringify(m))); }
 
   async recv(p, b) {
-    let f; try { f = await this.c.open(b); } catch { return this.close('tampered'); } if (this.dead) return;
+    let f; try { f = await this.c.open(b); } catch { /* 有人动过手脚：扔掉这条线路，也不再用那台中继；它是唯一的一条时，会话随之断开 */ if (this.paths.get(p.id) !== p) return; if (this.paths.size === 1) return this.close('tampered'); if (p.url) this.bad.add(p.url); return this.drop(p); } if (this.dead) return;
     p.seen = Date.now(); p.proved = true;
     if (f.kind === CTL) { if (f.seq + 2048 < this.top || this.ctls.has(f.seq)) return; this.ctls.add(f.seq); if (f.seq >= this.top) this.top = f.seq + 1; if (this.ctls.size > 4096) for (const x of this.ctls) if (x + 2048 < this.top) this.ctls.delete(x); return this.onctl(p, f.p); }
     if (f.seq < this.want || this.ahead.has(f.seq) || !f.p.length) return; if (f.seq > this.want + 4096) return this.close('gap'); this.ahead.set(f.seq, f.p);
@@ -55,35 +55,54 @@ export class Session extends EventTarget {
   onctl(p, b) {
     const v = new DataView(b.buffer, b.byteOffset, b.length);
     if (b.length === 10 && b[0] === 1 && b[1] === p.id) { const r = b.slice(); r[0] = 2; this.ctl(p, r); }
-    else if (b.length === 10 && b[0] === 2 && b[1] === p.id) { const d = Math.max(.1, performance.now() - v.getFloat64(2)); p.rtt = p.rtt ? (p.rtt * 3 + d) / 4 : d; }
+    else if (b.length === 10 && b[0] === 2 && b[1] === p.id) { const d = Math.max(.1, performance.now() - v.getFloat64(2)); p.rtt = p.rtt && d > p.rtt / 2 ? (p.rtt * 3 + d) / 4 : d; /* 第一个来回可能压在还没接通的线路上，不能让它拖累后面的 */ }
     else if (b.length === 9 && b[0] === 3) { const n = Number(v.getBigUint64(1)); if (n > this.next) return; if (n > this.base) this.moved = Date.now(); for (; this.base < n; this.base++) this.keep.delete(this.base); }
   }
 }
 
 /* ---- 经中继连上一台电脑 ---- */
-const WHY = { 4404: '电脑不在线', 4408: '电脑没有响应', 4429: '中继太忙' };
+const WHY = { 4403: '这台中继只给它的主人用', 4404: '电脑不在线', 4408: '电脑没有响应', 4429: '中继太忙' };
+/* 同时试几台中继，用最先握手成功的。只有它会真正开始会话，其余的关掉；配对口令因此也只用一次 */
 export async function dial(relays, box, mode, me, peer, psk, name) {
-  let err = new Error('没有可用的中继');
-  for (const r of relays) try { return await one(r, box, mode, me, peer, psk, name); } catch (e) { if (e.final || !(e.message === '连不上中继' && err.code)) err = e; if (e.final) break; }
-  throw err;
+  const errs = []; let won = null, busy = 0, i = 0, wake = () => { };
+  const go = r => { busy++; one(r, box, mode, me, peer, psk, name).then(x => { if (won) x.drop(); else won = x; }, e => errs.push(e)).finally(() => { busy--; wake(); }); };
+  while (!won && (i < relays.length || busy)) { /* 一台说不行就再问别的：中继可能是坏人开的，它的话不能算数 */
+    if (i < relays.length && busy < 4) go(relays[i++]);
+    let t; await new Promise(ok => { wake = ok; t = setTimeout(ok, i < relays.length ? 700 : 5000); }); clearTimeout(t);
+  }
+  if (won) return won.start(); const e = errs.find(e => e.final) || errs.find(e => e.code > 1 && e.code !== 4404) || errs.find(e => e.code === 1) || errs.find(e => e.code) || errs[0] || new Error('没有可用的中继'); throw e;
 }
+const secure = relay => {   const u = new URL(relay); if (u.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(u.hostname)) throw new Error('中继地址不安全'); return u.href.replace(/\/$/, ''); };
+/* via 是离自己近的另一台中继，由它再连 relay */
+async function connect(relay, box, via) {
+  relay = secure(relay);
+  const ws = new WebSocket((via ? secure(via) : relay).replace(/^http/, 'ws') + '/v1/to/' + encodeURIComponent(box) + (via ? '?via=' + encodeURIComponent(relay) : '')); ws.binaryType = 'arraybuffer';
+  await new Promise((ok, no) => { const t = setTimeout(() => { ws.close(); no(new Error('连不上中继')); }, 10000); ws.onopen = () => { clearTimeout(t); ok(); }; ws.onerror = () => { clearTimeout(t); no(new Error('连不上中继')); }; }); return ws;
+}
+const attachWS = (s, id, ws, url, via) => { const h = s.add(id, via ? 'hop' : 'relay', b => { if (ws.readyState !== 1) throw new Error('closed'); ws.send(b); }, () => ws.close()), p = s.paths.get(id); if (p) { p.url = via || url; p.to = via && url; } ws.onmessage = e => h.recv(new Uint8Array(e.data)); ws.onclose = () => h.gone(); return h; };
 async function one(relay, box, mode, me, peer, psk, name) {
-  const u = new URL(relay); if (u.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(u.hostname)) throw new Error('中继地址不安全');
-  const ws = new WebSocket(u.href.replace(/^http/, 'ws').replace(/\/$/, '') + '/v1/to/' + encodeURIComponent(box)); ws.binaryType = 'arraybuffer';
-  const q = []; let wake = null, end = null; ws.onmessage = e => { q.push(new Uint8Array(e.data)); wake?.(); };
-  await new Promise((ok, no) => { const t = setTimeout(() => { ws.close(); no(new Error('连不上中继')); }, 10000); ws.onopen = () => { clearTimeout(t); ok(); }; ws.onerror = () => { clearTimeout(t); no(new Error('连不上中继')); }; });
-  ws.onclose = e => { end = e; wake?.(); };
+  const ws = await connect(relay, box), q = []; let wake = null, end = null; ws.onmessage = e => { q.push(new Uint8Array(e.data)); wake?.(); }; ws.onclose = e => { end = e; wake?.(); };
   try {
     const { crypt, reply } = await handshake(mode, me, peer, psk, enc.encode(JSON.stringify({ name })), async m => {
       ws.send(m); const until = Date.now() + 15000;
       while (!q.length) { if (end || Date.now() > until) { const e = new Error(WHY[end?.code] || (mode === PAIR ? '二维码已失效，请在电脑上重新生成' : '对方没有接受，可能已经移除了这台设备')); e.code = end?.code || 1; e.final = end?.code === 4000; throw e; } await new Promise(r => { wake = r; setTimeout(r, 500); }); }
       return q.shift();
     });
-    const s = new Session(crypt), h = s.add(0, 'relay', b => { if (ws.readyState !== 1) throw new Error('closed'); ws.send(b); }, () => ws.close());
-    ws.onmessage = e => h.recv(new Uint8Array(e.data)); ws.onclose = () => h.gone(); while (q.length) h.recv(q.shift()); if (end) h.gone();
-    let info = {}; try { info = JSON.parse(dec.decode(reply)); } catch { }
-    return { s, info };
+    return { drop: () => ws.close(), start() { const s = new Session(crypt), h = attachWS(s, 0, ws, relay); while (q.length) h.recv(q.shift()); if (end) h.gone(); let info = {}; try { info = JSON.parse(dec.decode(reply)); } catch { } return { s, info }; } };
   } catch (e) { ws.close(); if (e instanceof DOMException) { const x = new Error('身份核对失败：对方不是你配对的那台电脑'); x.final = true; throw x; } throw e; }
+}
+/* 从另一台中继再接一条线路进来。票在加密会话里交给电脑，只能用一次 */
+export async function more(s, relay, box, via) {
+  const id = nextId(), t = crypto.getRandomValues(new Uint8Array(32)), ok = signalOf(s, m => m.t === 'join' && m.id === id); s.signal({ t: 'join', id, ticket: btoa(String.fromCharCode(...t)) }); await ok;
+  const ws = await connect(relay, box, via); if (s.dead) return ws.close(); ws.send(cat(Uint8Array.of(0x12), t)); attachWS(s, id, ws, relay, via); return s.paths.get(id);
+}
+/* 两台中继接力：每边都走离自己近的一台，中间一段是服务器之间的线路。逐条实测，比现在快才留下 */
+export async function hop(s, near, far, box) {
+  for (const n of near) for (const f of far) {
+    if (s.dead || s.cur?.kind !== 'relay') return; if (n.url === secure(f) || s.bad.has(n.url) || n.rtt > s.cur.rtt * .7) continue;
+    let p; try { p = await more(s, f, box, n.url); } catch { continue; } if (!p) continue; await new Promise(r => setTimeout(r, 5000));
+    if (s.paths.get(p.id) === p && s.cur !== p) s.drop(p);
+  }
 }
 
 /* ---- 直连，以及经自己另一台电脑 ---- */
@@ -119,4 +138,4 @@ export async function own(s, via, stun) {
     attach(s, id, 'own', o); await o.pc.setRemoteDescription({ type: 'answer', sdp: r.answer }); via.signal({ t: 'bridge2', id, sdp: (await got).sdp });
   } catch (e) { o.pc.close(); throw e; }
 }
-export { CONNECT, PAIR };
+export { CONNECT, PAIR, signalOf };

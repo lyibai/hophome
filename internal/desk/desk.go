@@ -6,13 +6,16 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"log"
 	"math"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/lyibai/hophome/internal/platform"
+	"github.com/lyibai/hophome/internal/say"
 	"github.com/lyibai/hophome/internal/wire"
 )
 
@@ -22,10 +25,15 @@ type Conn interface {
 	Recv(context.Context) ([]byte, error)
 }
 
+// Line 知道线路往返时间的通道
+type Line interface{ RTT() time.Duration }
+
 // Opts 被远程的电脑自己决定的权限，操作端改不了
 type Opts struct {
 	ViewOnly bool
 	NoClip   bool
+	NoSound  bool
+	SAS      bool // 能代按 Ctrl+Alt+Del：只有装成 Windows 系统服务时
 }
 
 // 画质档：运动时基准 q、静止后清晰化目标 q（0 最清晰，63 最省）
@@ -37,17 +45,18 @@ type sent struct {
 }
 
 type desktop struct {
-	conn Conn
-	ctx  context.Context
-	opts Opts
+	pasted atomic.Pointer[string] // 操作者刚送来的剪贴板文字
+	conn   Conn
+	ctx    context.Context
+	opts   Opts
 
 	keyed   atomic.Int64 // 上次按键（毫秒）
 	mu      sync.Mutex
 	flight  map[uint32]sent
 	fbytes  int
-	minRTT  time.Duration
-	lastAck time.Time
+	ackRTT  [2]time.Duration // 从发出一帧到对方画好，这十秒和上十秒里最短的
 	rttAt   time.Time
+	lastAck time.Time
 	bw      float64 // 字节/秒，链路带宽估计
 	wake    chan struct{}
 	want    string // 期望编码
@@ -66,6 +75,7 @@ type desktop struct {
 	pressed      map[string]bool
 	btn          [5]bool
 	kinds        map[uint64]bool
+	mute         func() // 停掉正在传的声音
 }
 
 func (d *desktop) kick() {
@@ -84,12 +94,33 @@ func (d *desktop) json(v any) error {
 	return d.send(append([]byte{wire.JSON}, b...))
 }
 
+// Keep 系统给的授权票存在哪个目录
+func Keep(dir string) { platform.StateDir = dir }
+
+// Wayland 现在是不是 Wayland 桌面；granted 是有没有拿到长期授权，err 是这个桌面为什么不能远程
+func Wayland() (yes, granted bool, err error) {
+	if !platform.Wayland() {
+		return false, true, nil
+	}
+	return true, platform.Permitted(), platform.PortalOK()
+}
+
+// Permit 趁有人在电脑前，先让系统弹出授权窗口。只有 Wayland 桌面需要
+func Permit(ctx context.Context) error {
+	if !platform.Wayland() {
+		return nil
+	}
+	return platform.Permit(ctx, func(err error) { log.Print(say.Err(err)); Notify("HopHome", say.Err(err), true) })
+}
+
 // Run 跑一次远程桌面，通道断开或 ctx 结束时返回
 func Run(ctx context.Context, conn Conn, o Opts) {
 	useDesktopEnv()
+	platform.Begin()
+	defer platform.End()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	d := &desktop{conn: conn, ctx: ctx, opts: o, flight: map[uint32]sent{}, wake: make(chan struct{}, 1), tier: "balanced", fps: 30, pressed: map[string]bool{}, minRTT: 80 * time.Millisecond, bw: 400_000}
+	d := &desktop{conn: conn, ctx: ctx, opts: o, flight: map[uint32]sent{}, wake: make(chan struct{}, 1), tier: "balanced", fps: 30, pressed: map[string]bool{}, bw: 400_000}
 	hello, inq, idone := make(chan struct{}), make(chan map[string]any, 1024), make(chan struct{})
 	go func() { d.inputLoop(inq); close(idone) }()
 	go func() {
@@ -176,8 +207,11 @@ func (d *desktop) handle(m map[string]any, inq chan map[string]any) bool {
 		d.mu.Lock()
 		d.stat = m["on"] == true
 		d.mu.Unlock()
+	case "sound":
+		d.setSound(m["on"] == true)
 	case "clip":
 		if s := str(m["s"]); !d.opts.ViewOnly && !d.opts.NoClip && len(s) < 1<<20 {
+			d.pasted.Store(&s)
 			setClipboard(s)
 		}
 	case "mm", "mb", "wheel", "key", "text", "up":
@@ -279,20 +313,31 @@ func (d *desktop) releaseAll() {
 func (d *desktop) clipLoop() {
 	changed, stop := watchClipboard()
 	defer stop()
+	again := 0 // Mac 的程序先清空再写入，只有清空那一下算变化；刚好读到空的，要再读几次
 	for {
 		select {
 		case <-d.ctx.Done():
 			return
 		case <-time.After(600 * time.Millisecond):
 		}
-		if !changed() {
+		if changed() {
+			again = 3
+		}
+		if again == 0 {
 			continue
 		}
+		again--
 		if t := getClipboard(); t != "" {
+			again = 0
+			p := d.pasted.Swap(nil)
+			if p != nil && strings.ReplaceAll(*p, "\r", "") == strings.ReplaceAll(t, "\r", "") {
+				continue // 是操作者刚送来的，不用再送回去
+			}
 			if len(t) < 1<<20 {
 				d.json(map[string]any{"t": "clip", "s": t})
 			}
 		} else if b := getClipboardImage(); len(b) > 0 && len(b) < 8<<20 {
+			again = 0
 			d.json(map[string]any{"t": "cimg", "png": base64.StdEncoding.EncodeToString(b)})
 		}
 	}

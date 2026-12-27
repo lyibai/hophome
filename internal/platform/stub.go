@@ -1,4 +1,4 @@
-//go:build !cgo || !(linux || windows)
+//go:build !cgo || !(linux || windows || darwin)
 
 // 不带图形部分的版本：可以当中继，也可以给自己的设备中转，但没有远程桌面
 package platform
