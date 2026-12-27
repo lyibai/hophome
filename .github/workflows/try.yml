@@ -81,6 +81,12 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/pw/node_modules" WLOG="$PWD/wayland.log"
           test/wayland.sh node test/smoke.mjs dist/hophome-linux-amd64 shots-wayland || { tail -60 wayland.log; exit 1; }
         env: { BROWSER: firefox }
+      - if: always() && runner.os == 'Linux' && matrix.browser == 'chromium'
+        name: Sway 桌面
+        run: |
+          sudo apt-get install -yq --no-install-recommends sway foot wl-clipboard >/dev/null
+          export NODE_PATH="$RUNNER_TEMP/pw/node_modules" WLOG="$PWD/sway.log" DESK=sway SCREENS=2
+          test/wayland.sh node test/smoke.mjs dist/hophome-linux-amd64 shots-sway || { tail -40 sway.log; exit 1; }
       - if: runner.os == 'Linux' && matrix.browser == 'firefox'
         name: 中继装成服务再移除
         run: |

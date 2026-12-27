@@ -45,6 +45,7 @@ var (
 	errWait    = errors.New("请在这台电脑的屏幕上同意远程，选好屏幕，并打开「允许远程交互」")
 	errLook    = errors.New("刚才没有打开「允许远程交互」，所以还不能远程。请重新同意一次，并打开它")
 	errRefused = errors.New("这台电脑上的人没有同意远程")
+	errOther   = errors.New("系统的授权窗口没有打开，请再试一次")
 	errStopped = errors.New("这台电脑上的人停止了远程")
 	errPortal  = errors.New("这个 Wayland 桌面不支持远程操作。请改用 GNOME、KDE、Sway 或 Hyprland，或在登录界面改选 X11（Xorg）")
 	errPipe    = errors.New("没有找到 PipeWire，取不到 Wayland 的画面")
@@ -72,6 +73,7 @@ type wlSession struct {
 	path    dbus.ObjectPath
 	streams []wlStream
 	clip    bool
+	dc      *wlrSession // 授权窗口不管剪贴板时，另外接一条
 	gone    atomic.Bool
 
 	mu    sync.Mutex
@@ -215,6 +217,10 @@ func session() (wlDesk, error) {
 	done := make(chan struct{})
 	go func() {
 		s, err := openPortal(ctx)
+		for i := 0; i < 3 && err == errOther && ctx.Err() == nil; i++ {
+			time.Sleep(time.Second)
+			s, err = openPortal(ctx)
+		}
 		stop()
 		wl.Lock()
 		defer wl.Unlock()
@@ -304,6 +310,9 @@ func ask(ctx context.Context, b *dbus.Conn, sig chan *dbus.Signal, method string
 			}
 			c, _ := s.Body[0].(uint32)
 			r, _ := s.Body[1].(map[string]dbus.Variant)
+			if c == 2 { // 不是人拒绝的，是桌面自己没弄好，例如刚登录还没准备好
+				return nil, errOther
+			}
 			if c != 0 {
 				return nil, errRefused
 			}
@@ -384,7 +393,11 @@ func openPortal(ctx context.Context) (s *wlSession, err error) {
 	if n, _ := r["devices"].Value().(uint32); n&3 != 3 {
 		return s, errLook // 这个开关默认是关着的，很容易漏掉
 	}
-	s.clip, _ = r["clipboard_enabled"].Value().(bool)
+	if s.clip, _ = r["clipboard_enabled"].Value().(bool); !s.clip {
+		if s.dc, _ = openWL(false); s.dc != nil {
+			s.clip, s.dc.given = true, s.took
+		}
+	}
 	ss, _ := r["streams"].Value().([][]any)
 	for _, v := range ss {
 		if len(v) != 2 {
@@ -437,6 +450,9 @@ func (s *wlSession) close() {
 		s.bus.Object(portal+"Desktop", s.path).Call(portal+"Session.Close", 0)
 	}
 	s.bus.Close()
+	if s.dc != nil {
+		s.dc.close()
+	}
 }
 
 func (s *wlSession) listen(sig chan *dbus.Signal) {
@@ -489,6 +505,10 @@ func (s *wlSession) give(serial uint32) {
 		f.Close()
 	}
 	s.call(clipb+".SelectionWriteDone", serial, err == nil)
+	s.took()
+}
+
+func (s *wlSession) took() {
 	select {
 	case s.given <- struct{}{}:
 	default:
@@ -534,6 +554,9 @@ func ClipText() (t string, ok bool) {
 }
 
 func (s *wlSession) clipText() string {
+	if s.dc != nil {
+		return s.dc.clipText()
+	}
 	s.mu.Lock()
 	ms, own, mine := s.mimes, s.own, s.mine
 	s.mu.Unlock()
@@ -559,6 +582,9 @@ func ClipPNG() ([]byte, bool) {
 func (s *wlSession) canClip() bool { return s.clip && !s.dead() }
 
 func (s *wlSession) clipPNG() []byte {
+	if s.dc != nil {
+		return s.dc.clipPNG()
+	}
 	s.mu.Lock()
 	has := slices.Contains(s.mimes, "image/png")
 	s.mu.Unlock()
@@ -574,6 +600,9 @@ func SetClipText(t string) bool {
 }
 
 func (s *wlSession) setClip(t string) bool {
+	if s.dc != nil {
+		return s.dc.setClip(t)
+	}
 	s.mu.Lock()
 	s.mine = t
 	s.mu.Unlock()
@@ -597,6 +626,9 @@ func ClipWatch() func() (changed, ok bool) {
 }
 
 func (s *wlSession) clips() int {
+	if s.dc != nil {
+		return s.dc.clips()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.seq
@@ -759,6 +791,13 @@ func (s *wlSession) paste(t string) {
 	}
 	if !s.setClip(t) {
 		return
+	}
+	if s.dc != nil { // 剪贴板和键盘走的不是同一条路，等应用先知道剪贴板变了
+		time.Sleep(150 * time.Millisecond)
+		select {
+		case <-s.given: // 桌面的剪贴板管理程序也会来取，不算
+		default:
+		}
 	}
 	for _, k := range []struct {
 		c int

@@ -4,8 +4,6 @@ package platform
 
 import (
 	"fmt"
-	"io"
-	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -49,14 +47,7 @@ type wlrSession struct {
 	last  *wlrOut
 	ax    [2]int
 
-	clipM  uint32
-	clipD  uint32
-	clipMu sync.Mutex
-	offers map[uint32][]string
-	cur    uint32 // 现在剪贴板里的内容，0 是空的
-	src    uint32 // 我们放进去的，还没被别人换掉
-	mine   string
-	seq    int
+	*wlClip // 没有这个接口时为空
 }
 
 const (
@@ -77,12 +68,15 @@ func (s *wlrSession) bind(name string, most uint32, f func(*wlEvent)) uint32 {
 	return id
 }
 
-func openWLR() (*wlrSession, error) {
+func openWLR() (*wlrSession, error) { return openWL(true) }
+
+// openWL full 为 false 时只要剪贴板
+func openWL(full bool) (*wlrSession, error) {
 	c, err := wlDial()
 	if err != nil {
 		return nil, err
 	}
-	s := &wlrSession{c: c, glob: map[string][2]uint32{}, offers: map[uint32][]string{}, lock: 16}
+	s := &wlrSession{c: c, glob: map[string][2]uint32{}, lock: 16}
 	var outs [][2]uint32
 	reg := c.add(func(e *wlEvent) { // 第一个领的编号一定是 2
 		switch e.op {
@@ -106,6 +100,15 @@ func openWLR() (*wlrSession, error) {
 	fail := func(err error) (*wlrSession, error) { s.close(); return nil, err }
 	if err := c.sync(); err != nil {
 		return fail(err)
+	}
+	if !full {
+		if seat := s.bind("wl_seat", 1, nil); seat != 0 {
+			s.wlClip = openClip(s, seat)
+		}
+		if err := c.sync(); err != nil || s.wlClip == nil {
+			return fail(errPortal)
+		}
+		return s, nil
 	}
 	for _, i := range []string{iCopy, iPtr, iKey, "wl_shm", "wl_seat"} {
 		if _, ok := s.glob[i]; !ok {
@@ -227,13 +230,7 @@ func openWLR() (*wlrSession, error) {
 			c.send(x, 0, uint32(1))
 		}
 	}
-	for _, n := range []string{"ext_data_control_manager_v1", "zwlr_data_control_manager_v1"} {
-		if s.clipM = s.bind(n, 1, nil); s.clipM != 0 {
-			s.clipD = c.add(s.onclip)
-			c.send(s.clipM, 1, s.clipD, seat)
-			break
-		}
-	}
+	s.wlClip = openClip(s, seat)
 	if err := c.sync(); err != nil {
 		return fail(err)
 	}
@@ -250,145 +247,6 @@ func (s *wlrSession) displays() (r []Display) {
 
 func (s *wlrSession) dead() bool { return s.c.dead() }
 func (s *wlrSession) close()     { s.c.fail(errStopped) }
-
-/* ---- 剪贴板 ---- */
-
-func (s *wlrSession) onclip(e *wlEvent) {
-	id := e.u()
-	s.clipMu.Lock()
-	defer s.clipMu.Unlock()
-	switch e.op {
-	case 0:
-		s.offers[id] = nil
-		s.c.listen(id, func(e *wlEvent) {
-			if e.op == 0 {
-				m := e.s()
-				s.clipMu.Lock()
-				if len(s.offers[id]) < 64 {
-					s.offers[id] = append(s.offers[id], m)
-				}
-				s.clipMu.Unlock()
-			}
-		})
-	case 1:
-		if s.src == 0 && s.ready {
-			s.seq++
-		}
-		for o := range maps.Clone(s.offers) { // 旧的用不到了
-			if o != id {
-				delete(s.offers, o)
-				s.c.send(o, 1)
-			}
-		}
-		s.cur = id
-	}
-}
-
-func (s *wlrSession) read(mime string, limit int64) []byte {
-	var p [2]int
-	if syscall.Pipe2(p[:], syscall.O_CLOEXEC) != nil {
-		return nil
-	}
-	s.clipMu.Lock()
-	id := s.cur
-	if id != 0 {
-		s.c.send(id, 0, mime, wlFD(p[1]))
-	}
-	s.clipMu.Unlock()
-	syscall.Close(p[1])
-	syscall.SetNonblock(p[0], true)
-	f := os.NewFile(uintptr(p[0]), "clip")
-	defer f.Close()
-	if id == 0 {
-		return nil
-	}
-	f.SetReadDeadline(time.Now().Add(2 * time.Second))
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || int64(len(b)) > limit {
-		return nil
-	}
-	return b
-}
-
-func (s *wlrSession) has(want ...string) string {
-	s.clipMu.Lock()
-	defer s.clipMu.Unlock()
-	for _, m := range want {
-		if slices.Contains(s.offers[s.cur], m) {
-			return m
-		}
-	}
-	return ""
-}
-
-func (s *wlrSession) clipText() string {
-	s.clipMu.Lock()
-	if s.src != 0 {
-		defer s.clipMu.Unlock()
-		return s.mine
-	}
-	s.clipMu.Unlock()
-	if m := s.has(textMIME, "UTF8_STRING", "text/plain"); m != "" {
-		return string(s.read(m, 1<<20))
-	}
-	return ""
-}
-
-func (s *wlrSession) clipPNG() []byte {
-	if s.has("image/png") == "" {
-		return nil
-	}
-	return s.read("image/png", 8<<20)
-}
-
-func (s *wlrSession) setClip(t string) bool {
-	if s.clipM == 0 {
-		return false
-	}
-	var id uint32
-	id = s.c.add(func(e *wlEvent) {
-		switch e.op {
-		case 0:
-			e.s()
-			fd := e.fd()
-			if fd < 0 {
-				return
-			}
-			syscall.SetNonblock(fd, true)
-			go func() {
-				f := os.NewFile(uintptr(fd), "clip")
-				defer f.Close()
-				f.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				io.WriteString(f, t)
-			}()
-		case 1:
-			s.clipMu.Lock()
-			if s.src == id {
-				s.src = 0
-				s.seq++
-			}
-			s.clipMu.Unlock()
-			s.c.send(id, 1)
-		}
-	})
-	s.clipMu.Lock()
-	defer s.clipMu.Unlock()
-	s.src, s.mine = id, t
-	s.c.send(s.clipM, 0, id)
-	for _, m := range []string{textMIME, "text/plain", "UTF8_STRING", "STRING", "TEXT"} {
-		s.c.send(id, 0, m)
-	}
-	s.c.send(s.clipD, 0, id)
-	return !s.dead()
-}
-
-func (s *wlrSession) clips() int {
-	s.clipMu.Lock()
-	defer s.clipMu.Unlock()
-	return s.seq
-}
-
-func (s *wlrSession) canClip() bool { return s.clipM != 0 && !s.dead() }
 
 /* ---- 键鼠 ---- */
 
