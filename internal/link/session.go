@@ -422,7 +422,7 @@ func (s *Session) ctl(x *path, p []byte) {
 	case len(p) == 10 && p[0] == opPing && p[1] == x.id:
 		s.ctlLocked(x, append([]byte{opPong}, p[1:]...))
 	case len(p) == 10 && p[0] == opPong && p[1] == x.id:
-		if d := time.Duration(time.Now().UnixNano() - int64(binary.BigEndian.Uint64(p[2:]))); d > 0 && d < time.Minute {
+		if d := time.Duration(time.Now().UnixNano() - int64(binary.BigEndian.Uint64(p[2:]))); d >= 0 && d < time.Minute {
 			d = max(d, time.Microsecond)   // Windows 的时钟较粗，很近时会测出 0，和「还没测」分不清
 			if x.rtt == 0 || d < x.rtt/2 { // 第一个来回可能压在还没接通的线路上，慢得多，不能让它拖累后面的
 				x.rtt = d

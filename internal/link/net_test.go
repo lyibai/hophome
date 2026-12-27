@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeRouter 一台假的家用路由器，会应答 UPnP
@@ -42,6 +43,23 @@ func fakeRouter(t *testing.T, ext string) *[]string {
 		t.Skip("这里不能收组播：", err)
 	}
 	t.Cleanup(func() { c.Close() })
+	x, err := net.Dial("udp4", "239.255.255.250:1900") // 有些系统和虚拟机不让发组播，或发到了别的网卡上
+	if err != nil {
+		t.Skip("这里不能发组播：", err)
+	}
+	defer x.Close()
+	x.Write([]byte("probe"))
+	c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for b := make([]byte, 2000); ; {
+		n, _, err := c.ReadFromUDP(b)
+		if err != nil {
+			t.Skip("自己发的组播自己收不到：", err)
+		}
+		if string(b[:n]) == "probe" {
+			break
+		}
+	}
+	c.SetReadDeadline(time.Time{})
 	go func() {
 		b := make([]byte, 2000)
 		for {

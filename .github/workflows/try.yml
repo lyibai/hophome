@@ -41,6 +41,7 @@ jobs:
           - { os: windows-2025, file: hophome-windows-amd64.exe, browser: firefox }
           - { os: macos-15, file: hophome-mac-arm64, browser: chromium }
           - { os: macos-15, file: hophome-mac-arm64, browser: webkit }
+          - { os: ubuntu-24.04, file: hophome-linux-amd64, browser: chromium }
           - { os: ubuntu-24.04, file: hophome-linux-amd64, browser: firefox }
           - { os: ubuntu-24.04, file: hophome-linux-amd64, browser: webkit }
     name: ${{ matrix.os }} · ${{ matrix.browser }}
