@@ -52,6 +52,8 @@ type Invite struct {
 	Secret   []byte    `json:"secret"`
 	Until    time.Time `json:"until"`
 	ViewOnly bool      `json:"view_only,omitempty"`
+
+	By *Device `json:"by,omitempty"` // 由哪台已配对的设备发出。新设备的权限不会比它多，它被移除时口令也作废
 }
 
 type Config struct {
@@ -207,13 +209,34 @@ func (s *Store) Edit(f func(*Config) error) error {
 
 // NewInvite 换一个新的配对口令，旧的立刻作废
 func (s *Store) NewInvite(view bool, ttl time.Duration) (*Config, error) {
+	return s.invite(ttl, func(*Config) (*Invite, error) { return &Invite{ViewOnly: view}, nil })
+}
+
+// InviteBy 已配对的设备请另一台设备进来，不用人在电脑旁边
+func (s *Store) InviteBy(key []byte, ttl time.Duration) (*Config, error) {
+	return s.invite(ttl, func(c *Config) (*Invite, error) {
+		d := c.Find(key)
+		if d == nil || d.ViewOnly {
+			return nil, errUnknown
+		}
+		by := *d
+		return &Invite{By: &by}, nil
+	})
+}
+
+func (s *Store) invite(ttl time.Duration, mk func(*Config) (*Invite, error)) (*Config, error) {
 	var out *Config
 	err := s.Edit(func(c *Config) error {
 		b := make([]byte, 32)
 		if _, err := rand.Read(b); err != nil {
 			return err
 		}
-		c.Invite, out = &Invite{b, time.Now().Add(ttl), view}, c
+		n, err := mk(c)
+		if err != nil {
+			return err
+		}
+		n.Secret, n.Until = b, time.Now().Add(ttl)
+		c.Invite, out = n, c
 		return nil
 	})
 	return out, err
@@ -290,6 +313,9 @@ func (s *Store) Remove(id string) error {
 		c.Devices = slices.DeleteFunc(c.Devices, func(d Device) bool { return d.ID() == id })
 		if len(c.Devices) == n {
 			return errors.New(say.F("没有编号为 %s 的设备", id))
+		}
+		if c.Invite != nil && c.Invite.By != nil && c.Invite.By.ID() == id {
+			c.Invite = nil
 		}
 		return nil
 	})

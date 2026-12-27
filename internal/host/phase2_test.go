@@ -360,3 +360,48 @@ func TestRelaysFromList(t *testing.T) { // 不指定中继，从签名的名单�
 		c, _ = st.NewInvite(false, time.Minute)
 	}
 }
+
+func TestInviteByDevice(t *testing.T) { // 已配对的设备请另一台进来：权限不能比它多，它被移除时邀请作废
+	t.Parallel()
+	url, _ := startRelay(t)
+	st, c := startHost(t, url)
+	phone, v := paired(t, url, c)
+	id := Device{Key: phone.Public}.ID()
+	st.Edit(func(c *Config) error { c.Find(phone.Public).NoShell = true; return nil })
+	<-v.Done()
+	v = connect(t, url, c, phone)
+	v.wait(t, "ready")
+	ask := func() *Config {
+		t.Helper()
+		v.Signal(signal{T: "invite"})
+		if v.wait(t, "invite")["link"] == "" {
+			t.Fatal("没有给链接")
+		}
+		c, err := st.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	tablet, w := paired(t, url, ask())
+	w.Close(nil)
+	if c, _ = st.Load(); !c.Find(tablet.Public).NoShell || c.Find(tablet.Public).ViewOnly {
+		t.Fatal("新设备的权限应当和发邀请的一样")
+	}
+	n := ask()
+	if err := st.Remove(id); err != nil {
+		t.Fatal(err)
+	}
+	k, _ := e2e.NewKey()
+	if _, err := dial(t, url, n, e2e.Pair, k, n.Key().Public, n.Invite.Secret); err == nil {
+		t.Fatal("发邀请的设备已被移除，邀请还能用")
+	}
+	c, _ = st.NewInvite(true, time.Minute)
+	_, g := paired(t, url, c)
+	g.Signal(signal{T: "invite"})
+	g.Signal(signal{T: "devices"})
+	time.Sleep(300 * time.Millisecond)
+	if c, _ = st.Load(); c.Invite != nil {
+		t.Fatal("只能看的设备不该能请别人进来")
+	}
+}

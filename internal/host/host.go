@@ -401,6 +401,13 @@ func (h *Host) pair(key, psk []byte, name string) (*Device, error) {
 			return errUnknown
 		}
 		d = Device{Key: key, Name: clean(name), ViewOnly: c.Invite.ViewOnly, Bridge: h.Ask == nil, Added: time.Now(), Seen: time.Now()}
+		if by := c.Invite.By; by != nil {
+			now := c.Find(by.Key) // 发出以后又收紧了权限，按现在的算
+			if now == nil || now.ViewOnly {
+				return errUnknown
+			}
+			d.NoClip, d.NoFiles, d.NoShell, d.Bridge = now.NoClip, now.NoFiles, now.NoShell, now.Bridge
+		}
 		if h.Ask != nil { // 临时协助不记住对方，口令同样只能用一次
 			c.Invite = nil
 			return nil
@@ -518,6 +525,16 @@ func (h *Host) session(ctx context.Context, s *link.Session, d Device, c *Config
 				l = append(l, brief(x, d.Key))
 			}
 			s.Signal(map[string]any{"t": "devices", "list": l})
+		case "invite": // 人不在电脑旁边时，用已配对的设备再加一台
+			if d.ViewOnly || h.Ask != nil {
+				return
+			}
+			n, err := h.Store.InviteBy(d.Key, 10*time.Minute)
+			if err != nil {
+				return
+			}
+			h.Store.Log(d, "请另一台设备配对")
+			s.Signal(map[string]any{"t": "invite", "link": n.Link()})
 		case "offer": // 直连，或经对方自己的另一台电脑
 			if m.ID == 0 || (m.Kind != "direct" && m.Kind != "own") {
 				return

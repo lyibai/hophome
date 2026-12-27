@@ -50,6 +50,9 @@ const usage = `一跳到家（HopHome） %s
   hophome help                            临时让别人帮忙：每次都要你同意，用完不留下任何权限
   hophome update                          更新，会核对签名
 
+从这台电脑去远程别的电脑：
+  hophome open                            打开操作界面。界面就在程序里，不用经过任何网站
+
 在服务器上：
   hophome relay -domain 你的域名          运行中继，自动申请证书
   hophome relay -ip 你的公网地址          没有域名也可以
@@ -98,7 +101,7 @@ func ask(q string) string {
 
 // menu 双击打开时的简单菜单，不用记命令
 func menu(st *host.Store) error {
-	fmt.Print(say.F("一跳到家（HopHome） %s\n\n  1  装在这台电脑上，以后随时远程它\n  2  临时让别人帮忙，用完不留下任何权限\n  3  再配对一台设备\n  4  已配对的设备\n  5  从这台电脑上移除\n  6  连不上，检查一下\n\n", Version))
+	fmt.Print(say.F("一跳到家（HopHome） %s\n\n  1  装在这台电脑上，以后随时远程它\n  2  临时让别人帮忙，用完不留下任何权限\n  3  再配对一台设备\n  4  已配对的设备\n  5  从这台电脑上移除\n  6  连不上，检查一下\n  7  从这台电脑去远程别的电脑\n\n", Version))
 	switch ask(say.T("输入数字后按回车：")) {
 	case "1":
 		if err := ready(st); err != nil {
@@ -128,6 +131,8 @@ func menu(st *host.Store) error {
 		if err := run("check", nil, st); err != nil {
 			fmt.Println(say.Err(err))
 		}
+	case "7":
+		return run("open", nil, st)
 	default:
 		return nil
 	}
@@ -285,6 +290,11 @@ func run(cmd string, args []string, st *host.Store) error {
 		return check(ctx, st)
 	case "help":
 		return assist(ctx, fs, args, st)
+	case "open":
+		port := fs.Int("port", uiPort, say.T("本机的端口；换了就要重新配对"))
+		quiet := fs.Bool("no-browser", false, say.T("只提供网页，不自动打开浏览器"))
+		fs.Parse(args)
+		return openUI(ctx, *port, !*quiet)
 	case "update":
 		return update(ctx, fs, args)
 	case "id":

@@ -1,12 +1,14 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover"><title>一跳到家</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https: wss: http://localhost:* ws://localhost:* http://127.0.0.1:* ws://127.0.0.1:*; manifest-src 'self'; base-uri 'none'; form-action 'none'">
-<meta name="referrer" content="no-referrer"><meta name="theme-color" content="#101828"><link rel="icon" href="icon.svg" type="image/svg+xml"><link rel="manifest" href="app.webmanifest"><link rel="stylesheet" href="app.css"></head>
+<meta name="referrer" content="no-referrer"><meta name="theme-color" content="#101828"><link rel="icon" href="icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="icon-180.png"><link rel="manifest" href="app.webmanifest"><link rel="stylesheet" href="app.css"></head>
 <body>
 <main id="home">
   <header><img src="icon.svg" alt="" width="44" height="44"><div><h1>一跳到家</h1><p>人在外地，电脑一跳就到。</p></div><button id="lang"></button></header>
   <section id="list" aria-label="我的电脑"></section>
   <section id="empty" hidden><h2>还没有配对电脑</h2><p>在要远程的电脑上打开 HopHome，用手机扫它显示的二维码；也可以把配对链接粘贴到这里。</p></section>
+  <button id="invite" hidden>让另一台设备也能连</button>
+  <p id="ios" class="note" hidden></p>
   <form id="add"><label for="link">配对链接</label><div class="row"><input id="link" autocomplete="off" spellcheck="false" placeholder="https://…/#p=…"><button>配对</button></div></form>
   <p class="note">画面、声音、键鼠、剪贴板和文件都在两台设备之间加密，中继看不到。这台设备的密钥只存在这个浏览器里，清除网站数据后要重新配对。</p>
 </main>

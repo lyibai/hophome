@@ -5,6 +5,7 @@ import { tr, line, page, zh, setLang } from './say.js';
 import { Sound } from './sound.js';
 import { Files } from './files.js';
 import { term } from './term.js';
+import { draw } from './qr.js';
 const Screen = window.Screen_, $ = i => document.getElementById(i), enc = new TextEncoder(), dec = new TextDecoder();
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const touch = matchMedia('(pointer:coarse)').matches, mac = /Mac|iPhone|iPad/.test(navigator.platform); document.body.classList.toggle('touch', touch);
@@ -27,7 +28,7 @@ function nextDlg() { const q = asks.shift(); asking = !!q; $('dlg').hidden = !q;
 const btn = (t, f, p) => el('button', { textContent: t, onclick: f, className: p ? 'pri' : '' });
 
 function list() {
-  $('empty').hidden = pcs.length > 0;
+  $('empty').hidden = pcs.length > 0; $('invite').hidden = !pcs.some(p => !p.view); $('ios').hidden = kept;
   $('list').replaceChildren(...pcs.map(p => el('div', { className: 'pc' }, el('b', { textContent: p.name }), btn(tr('连接'), () => connect(p), 1), el('div', { className: 'more' }, ...(p.no?.includes('files') ? [] : [btn(tr('文件'), () => sheet(p, 'files'))]), ...(p.no?.includes('shell') ? [] : [btn(tr('终端'), () => sheet(p, 'shell'))]), ...(p.view ? [] : [btn(tr('已配对的设备'), () => manage(p))]), btn(tr('移除'), () => forget(p))))));
 }
 const forget = p => state(tr('移除 {0}？', p.name), tr('只是让这个浏览器忘记它。要让这台设备以后连不上，请在那台电脑或另一台设备上移除它。'), [[tr('移除'), async () => { pcs = pcs.filter(x => x !== p); await put('pcs', pcs); state(); list(); }], [tr('取消'), () => state(), 1]]);
@@ -72,11 +73,32 @@ async function sheet(p, what) {
 function closeSheet() { const x = sh; sh = null; $('sheet').hidden = true; $('sbody').replaceChildren(); $('sline').textContent = ''; x?.ui?.dispose?.(); x?.s?.close(); }
 $('sclose').onclick = () => sh?.ui?.busy ? dlg(tr('还有文件没传完'), (box, row, end) => { box.append(el('p', { textContent: tr('现在关掉会中断它们。') })); row.append(btn(tr('继续传'), end, 1), btn(tr('关掉'), () => { end(); closeSheet(); })); }) : closeSheet();
 
+const parse = l => JSON.parse(dec.decode(unb64(new URL(l).hash.slice(1).replace(/^p=/, '')))), good = p => { if (p.v !== 1 || unb64(p.k).length !== 32 || unb64(p.s).length !== 32 || !p.r.length) throw 0; return p; };
+/* iPhone 和 iPad 上的网页太久没打开，系统会清掉它存的东西；放到主屏幕的不会。但主屏幕里的那份是分开存的，要在那里配对 */
+const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1), kept = !ios || navigator.standalone;
+const HOME = tr('太久没打开时，Safari 可能会清掉这次配对。想一直用，请点「分享 → 添加到主屏幕」，从主屏幕打开它，再把「让另一台设备也能连」给出的链接粘贴进去。');
+async function join(p) { const pc = { k: p.k, m: p.m, r: p.r, l: p.l }, { s } = await reach(pc, PAIR, unb64(p.s)); pcs = pcs.filter(x => x.k !== p.k).concat(pc); await put('pcs', pcs); navigator.storage?.persist?.(); s.close(); list(); return pc; }
+/* 一个链接里有几台电脑，逐台配对 */
+async function joinAll(ps) {
+  const ok = [], no = []; state(tr('正在配对…')); for (const p of ps) try { ok.push((await join(p)).name); } catch (e) { no.push(line(e.message)); }
+  state(ok.length ? tr('已配对 {0}', ok.join(zh ? '、' : ', ')) : tr('配对没有成功'), no.length ? tr('有 {0} 台没有成功：{1}', no.length, no[0]) : '', [[tr('知道了'), () => state(), 1]]);
+}
+/* 人不在电脑旁边，也能让自己的另一台设备连上所有电脑 */
+async function invite() {
+  const mine = connect.id = {}, ok = [], no = [], all = pcs.filter(p => !p.view); state(tr('正在向 {0} 台电脑要配对链接…', all.length), '', undefined);
+  await Promise.all(all.map(async p => { let s; try { ({ s } = await reach(p)); const got = new Promise((y, n) => { const t = setTimeout(() => n(new Error(tr('电脑没有响应，可能是版本太旧'))), 10000); s.addEventListener('signal', e => { if (e.detail.t === 'invite') { clearTimeout(t); y(e.detail.link); } }); s.addEventListener('close', () => n(new Error(tr('连接断开了，请重试')))); }); s.signal({ t: 'invite' }); ok.push([p, await got]); } catch (e) { no.push(p.name + ': ' + line(e.message)); } finally { s?.close(); } }));
+  if (connect.id !== mine) return; state(); if (!ok.length) return state(tr('没有要到链接'), no[0] || '', [[tr('知道了'), () => state(), 1]]);
+  const each = ok.map(([, l]) => parse(l)), at = ['localhost', '127.0.0.1'].includes(location.hostname) ? ok[0][1].split('#')[0] : location.origin + location.pathname, link = at + '#p=' + b64(enc.encode(JSON.stringify(each.length === 1 ? each[0] : { v: 1, a: each })));
+  dlg(tr('让另一台设备也能连'), (box, row, end) => {
+    box.append(el('p', { textContent: tr('用另一台设备扫码，或把链接复制过去打开。只能用一次，10 分钟内有效。只给自己的设备用：拿到它的人就能连上这些电脑。') }), draw(link) || el('p', { textContent: tr('电脑太多，二维码放不下，请复制链接。') }), el('p', { textContent: tr('包含：{0}', ok.map(([p]) => p.name).join(zh ? '、' : ', ')) }), ...(no.length ? [el('p', { className: 'bad', textContent: tr('没有包含：{0}', no.join('; ')) })] : []));
+    row.append(btn(tr('复制链接'), () => navigator.clipboard.writeText(link).then(() => toast(tr('已复制到这台设备')), () => { })), btn(tr('完成'), end, 1));
+  });
+}
 async function pair(link) {
-  let p; try { p = JSON.parse(dec.decode(unb64(new URL(link).hash.slice(1).replace(/^p=/, '')))); if (p.v !== 1 || unb64(p.k).length !== 32 || unb64(p.s).length !== 32 || !p.r.length) throw 0; } catch { return state(tr('这不是有效的配对链接'), tr('请在电脑上运行 hophome pair 重新生成。'), [[tr('知道了'), () => state(), 1]]); }
+  let p; try { p = parse(link); if (p.v === 1 && Array.isArray(p.a) && p.a.length && p.a.length <= 32) return joinAll(p.a.map(good)); good(p); } catch { return state(tr('这不是有效的配对链接'), tr('请在电脑上运行 hophome pair 重新生成。'), [[tr('知道了'), () => state(), 1]]); }
   if (p.t) return help(p); state(tr('正在配对…'));
   try {
-    const pc = { k: p.k, m: p.m, r: p.r, l: p.l }, { s } = await reach(pc, PAIR, unb64(p.s)); pcs = pcs.filter(x => x.k !== p.k).concat(pc); await put('pcs', pcs); navigator.storage?.persist?.(); s.close(); list(); state(tr('已配对 {0}', pc.name), tr('以后点一下就能连接。建议再配对一台设备备用：这台丢了，还能用另一台连上去，并移除丢掉的那台。'), [[tr('现在连接'), () => connect(pc), 1], [tr('稍后'), () => state()]]);
+    const pc = await join(p); state(tr('已配对 {0}', pc.name), ios ? HOME : tr('以后点一下就能连接。建议再配对一台设备备用：这台丢了，还能用另一台连上去，并移除丢掉的那台。'), [[tr('现在连接'), () => connect(pc), 1], [tr('稍后'), () => state()]]);
   } catch (e) { state(tr('配对没有成功'), line(e.message), [[tr('知道了'), () => state(), 1]]); }
 }
 /* 临时协助：用完就断，两边都不保存 */
@@ -212,7 +234,7 @@ $('stage').addEventListener('pointerup', lift); $('stage').addEventListener('poi
 page(); $('lang').textContent = zh ? 'English' : '中文'; $('lang').onclick = () => setLang(zh ? 'en' : 'zh');
 $('kbd').hidden = !touch; $('fs').hidden = !document.documentElement.requestFullscreen;
 scr = new Screen(cv); scr.onframe = s => send({ t: 'ack', s }); scr.onslow = () => { bad.push('av1-420'); hello(); }; scr.onerror = e => { console.warn(e); if (info.name && info.name !== 'jpeg' && (scr.fails = (scr.fails || 0) + 1) >= 2) { bad.push(info.name); scr.fails = 0; } hello(); };
-$('add').onsubmit = e => { e.preventDefault(); const v = $('link').value.trim(); $('link').value = ''; pair(v); };
+$('invite').onclick = invite; $('ios').textContent = HOME; $('add').onsubmit = e => { e.preventDefault(); const v = $('link').value.trim(); $('link').value = ''; pair(v); };
 const fromHash = () => { if (location.hash.startsWith('#p=')) { const l = location.href; history.replaceState(null, '', location.pathname); pair(l); } }; /* 口令用过就从地址栏去掉 */
 (async () => {
   try { if (!window.isSecureContext) throw new Error(tr('请用 https:// 打开')); me = await get('me'); if (!me) { me = await newKey(); await put('me', me); } pcs = await get('pcs') || []; } catch (e) { return state(tr('这个浏览器用不了'), /X25519|Algorithm|Unrecognized/i.test(e.message + e.name) || e.name === 'NotSupportedError' ? tr('它不支持需要的加密方式，请更新到最新版。') : e.message, []); }

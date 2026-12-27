@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-//go:embed *.html *.js *.css *.svg *.webmanifest vendor
+//go:embed *.html *.js *.css *.svg *.png *.webmanifest vendor
 var files embed.FS
 
 // Handler 不允许加载任何外部脚本，也不允许被别的网站嵌进去
