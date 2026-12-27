@@ -2,7 +2,7 @@
 // 需要 Linux、Xvfb、xterm、xclip、xdotool、pulseaudio 和 Playwright。用法：go build -o /tmp/hophome ./cmd/hophome && node test/e2e.mjs /tmp/hophome [截图目录]
 import { createRequire } from 'node:module';
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
@@ -28,7 +28,7 @@ let browser; const errs = [];
 try {
   startRelay(0); startRelay(1); await sleep(300);
   const A = computer('书房电脑', ':71'), B = computer('办公室电脑', ':72'); await Promise.all([A.boot(), B.boot()]);
-  browser = await chromium.launch({ args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
+  browser = await chromium.launch({ args: ['--disable-features=WebRtcHideLocalIpsWithMdns'], env: { ...process.env, LC_ALL: 'C.UTF-8' } }) /* 没有这个，浏览器打不开中文名的文件 */;
   const ctx = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1280, height: 800 }, permissions: ['clipboard-read', 'clipboard-write'] }), page = await ctx.newPage();
   page.on('pageerror', e => errs.push(e.message)); page.on('console', m => m.type() === 'error' && errs.push(m.text()));
 
@@ -89,13 +89,26 @@ try {
   await m.locator('.pc').getByRole('button', { name: '文件' }).tap(); await m.getByText('配对了一台新设备').waitFor(); if (shots) await m.screenshot({ path: shots + '/newdevice.png' }); await m.getByRole('button', { name: '是我', exact: true }).tap(); ok('另一台设备收到新设备提醒');
 
   /* 文件 */
-  const data = randomBytes(5 << 20 | 77); await card.getByRole('button', { name: '文件' }).click(); await page.getByRole('button', { name: '文稿' }).click(); await page.getByText('这里是空的').waitFor(); const input = page.locator('#sbody input[type=file]');
+  const data = randomBytes(5 << 20 | 77); await card.getByRole('button', { name: '文件' }).click(); await page.getByRole('button', { name: '文稿' }).click(); await page.getByText('这里是空的').waitFor(); const input = page.locator('#sbody input[type=file]:not([webkitdirectory])');
   await input.setInputFiles({ name: '照片 1.jpg', mimeType: 'image/jpeg', buffer: data }); await page.getByText('已上传').waitFor(); assert(readFileSync(A.env.HOME + '/Documents/照片 1.jpg').equals(data)); ok('上传文件，内容一致');
   const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: '照片 1.jpg' }).click()]); assert(readFileSync(await dl.path()).equals(data)); ok('下载文件，内容一致'); if (shots) await page.screenshot({ path: shots + '/files.png' });
   await input.setInputFiles({ name: '照片 1.jpg', mimeType: 'image/jpeg', buffer: data }); await page.getByRole('button', { name: '跳过' }).click(); await page.getByRole('button', { name: '改名' }).click(); await page.locator('form.item input').fill('b.jpg'); await page.keyboard.press('Enter'); await until('改名', () => existsSync(A.env.HOME + '/Documents/b.jpg')); await page.getByRole('button', { name: '删除' }).click(); await page.getByRole('button', { name: '确定删除？' }).click(); await until('删除', () => !existsSync(A.env.HOME + '/Documents/b.jpg')); ok('同名提醒、改名、删除'); await page.getByRole('button', { name: '关闭' }).click();
 
+  /* 传到一半断线，自动接上，从断的地方继续 */
+  const cut = async (what, n) => { await until(what + '开始', () => page.evaluate(n => { const b = document.querySelector('#sbody progress'); return b && b.value > n; }, n)); await page.evaluate(() => hop.sheet.s.close()); }, watch = () => page.evaluate(() => { const f = hop.sheet.ui, o = f.ask.bind(f); window.asked = []; f.ask = (m, on, j) => { const go = on?.go; window.asked.push(m); return o(m, go ? { ...on, go: r => { m.from = r.at; return go(r); } } : on, j); }; });
+  const big = randomBytes(90 << 20); await card.getByRole('button', { name: '文件' }).click(); await page.getByRole('button', { name: '文稿' }).click(); await page.getByText('这里是空的').waitFor(); await watch(); writeFileSync(`${dir}/大.bin`, big); await input.setInputFiles(`${dir}/大.bin`); await cut('上传', 4 << 20); await page.getByText('已上传').waitFor({ timeout: 60000 }); assert(readFileSync(A.env.HOME + '/Documents/大.bin').equals(big)); { const p = (await page.evaluate(() => window.asked)).filter(x => x.t === 'put'); assert(p.length === 2 && p[1].from > 0, JSON.stringify(p)); } ok('上传到一半断线，自动从断的地方接着传');
+  await page.evaluate(() => { window.asked = []; delete window.showSaveFilePicker; window.showSaveFilePicker = undefined; }); const [d2] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), page.getByRole('button', { name: '大.bin' }).click().then(() => cut('下载', 4 << 20))]); assert(readFileSync(await d2.path()).equals(big)); { const p = (await page.evaluate(() => window.asked)).filter(x => x.t === 'get'); assert(p.length === 2 && p[1].at > 0, JSON.stringify(p)); } ok('下载到一半断线，也接着传'); rmSync(A.env.HOME + '/Documents/大.bin');
+
+  /* 整个文件夹 */
+  mkdirSync(`${dir}/旅行/第一天`, { recursive: true }); for (let i = 0; i < 12; i++) writeFileSync(`${dir}/旅行/第一天/${i}.txt`, '内容' + i); writeFileSync(`${dir}/旅行/目录.txt`, '目录'); await page.locator('#sbody input[webkitdirectory]').setInputFiles(`${dir}/旅行`); await page.getByText('已上传 13 个文件').waitFor(); assert.equal(readFileSync(A.env.HOME + '/Documents/旅行/第一天/11.txt', 'utf8'), '内容11'); ok('上传整个文件夹');
+  if (shots) await page.screenshot({ path: shots + '/folder.png' }); const [zip] = await Promise.all([page.waitForEvent('download'), page.locator('.item', { hasText: '旅行' }).getByRole('button', { name: '下载' }).click()]); assert.equal(zip.suggestedFilename(), '旅行.zip'); writeFileSync(`${dir}/t.zip`, readFileSync(await zip.path())); assert.equal(execFileSync('python3', ['-c', 'import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print(len([n for n in z.namelist() if n.endswith(".txt")]), z.read("旅行/第一天/3.txt").decode())', `${dir}/t.zip`], { encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf8' } }).trim(), '13 内容3'); ok('文件夹打包下载');
+
+  /* 把文件拖到画面上 */
+  await page.getByRole('button', { name: '关闭' }).click(); await card.getByRole('button', { name: '连接' }).click(); await page.waitForFunction(() => hop.info.w === 1280 && document.getElementById('state').hidden); await page.evaluate(() => { const d = new DataTransfer(); d.items.add(new File(['拖过来的'], '拖.txt')); document.getElementById('stage').dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true })); }); await page.getByText('已上传').waitFor(); assert.equal(await until('拖过来的文件', () => ['Downloads', '.'].map(x => `${A.env.HOME}/${x}/拖.txt`).find(existsSync)).then(p => readFileSync(p, 'utf8')), '拖过来的'); ok('把文件拖到画面上就传过去'); await page.getByRole('button', { name: '关闭' }).click(); await page.getByRole('button', { name: '断开' }).click();
+
   /* 终端 */
   await card.getByRole('button', { name: '终端' }).click(); await page.locator('.xterm-screen').waitFor(); await page.waitForTimeout(500); await page.keyboard.type('echo $((6*7))x; pwd'); await page.keyboard.press('Enter'); await until('终端输出', async () => (await page.locator('.xterm-rows').innerText()).includes('42x')); ok('终端能用'); if (shots) await page.screenshot({ path: shots + '/term.png' });
+  { const see = t => until('终端里的 ' + t, async () => (await page.locator('.xterm-rows').innerText()).includes(t), 20000); await page.keyboard.type('v=$((50+1)); sleep 3; echo done$v'); await page.keyboard.press('Enter'); await sleep(300); await page.evaluate(() => hop.sheet.s.close()); for (const t of ['正在重连', '终端已接回']) await until(t, async () => (await page.locator('body').innerText()).includes(t), 20000); await see('done51'); await page.locator('.xterm-screen').click(); await page.keyboard.type('echo again$v'); await page.keyboard.press('Enter'); await see('again51'); ok('终端断线后自动接回，命令没有中断'); }
   await page.keyboard.type('exit'); await page.keyboard.press('Enter'); await until('终端退出', async () => (await page.locator('.xterm-rows').innerText()).includes('终端已经结束')); await page.getByRole('button', { name: '关闭' }).click();
 
   /* 手机丢了：在电脑的浏览器里移除它 */

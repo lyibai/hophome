@@ -46,7 +46,7 @@ type Host struct {
 	Store   *Store
 	Desktop func(context.Context, desk.Conn, desk.Opts) // 测试时可以换掉；装成 Windows 系统服务时，这三样交给别的进程
 	Files   func(context.Context, desk.Conn)
-	Shell   func(context.Context, desk.Conn)
+	Shell   *shell.Keeper
 	Notify  func(title, msg string, urgent bool)
 	Ask     func(name string) bool // 临时协助：每次都要当面同意。不为空时，配对过的设备不会被记住
 
@@ -67,7 +67,7 @@ type ticket struct {
 }
 
 func New(s *Store) *Host {
-	return &Host{Store: s, net: &link.Net{}, relays: map[string]context.CancelFunc{}, tickets: map[string]*ticket{}, Desktop: desk.Run, Files: func(c context.Context, s desk.Conn) { files.Run(c, s) }, Shell: func(c context.Context, s desk.Conn) { shell.Run(c, s) }, Notify: desk.Notify, live: map[*link.Session]Device{}, door: make(chan struct{}, 32)}
+	return &Host{Store: s, net: &link.Net{}, relays: map[string]context.CancelFunc{}, tickets: map[string]*ticket{}, Desktop: desk.Run, Files: func(c context.Context, s desk.Conn) { files.Run(c, s) }, Shell: &shell.Keeper{}, Notify: desk.Notify, live: map[*link.Session]Device{}, door: make(chan struct{}, 32)}
 }
 
 // Run 在几台中继上挂号，直到 ctx 结束。坏一台不影响，配置或名单变了会跟着换
@@ -91,6 +91,7 @@ func (h *Host) Run(ctx context.Context) error {
 	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	defer h.Shell.Sweep(func(string) bool { return false })
 	go h.watch(ctx)
 	h.pick(ctx, c)
 	for next := time.Now().Add(6 * time.Hour); ; {
@@ -203,6 +204,10 @@ func (h *Host) watch(ctx context.Context) {
 			}
 		}
 		h.mu.Unlock()
+		h.Shell.Sweep(func(k string) bool { // 断线后留着的终端也一样
+			n := c.Find([]byte(k))
+			return h.Ask != nil || (n != nil && !n.ViewOnly && !n.NoShell)
+		})
 	}
 }
 
@@ -617,7 +622,7 @@ func (h *Host) session(ctx context.Context, s *link.Session, d Device, c *Config
 			h.Desktop(ctx, s, desk.Opts{ViewOnly: d.ViewOnly, NoClip: d.NoClip || h.Ask != nil, NoSound: h.Ask != nil})
 		},
 		"files": func() { h.Files(ctx, s) },
-		"shell": func() { h.Shell(ctx, s) },
+		"shell": func() { h.Shell.Run(ctx, s, string(d.Key)) },
 	}[what], map[string]string{"desktop": "远程桌面", "files": "文件传输", "shell": "终端"}[what]
 	if (what == "files" && !canFiles) || (what == "shell" && !canShell) {
 		return errors.New("没有允许这台设备使用" + name)

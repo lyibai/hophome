@@ -126,7 +126,7 @@ func Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	case "files":
 		files.Run(ctx, c)
 	case "shell":
-		shell.Run(ctx, c)
+		(&shell.Keeper{}).Run(ctx, c, "")
 	case "notify":
 		desk.Notify("HopHome", j.Text, false)
 	}

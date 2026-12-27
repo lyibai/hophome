@@ -33,7 +33,7 @@ func (t *conTTY) Close() error {
 	return nil
 }
 
-func open(cols, rows int) (tty, error) {
+func open(cols, rows int) (TTY, error) {
 	var ir, iw, or, ow windows.Handle
 	if err := windows.CreatePipe(&ir, &iw, nil, 0); err != nil {
 		return nil, err

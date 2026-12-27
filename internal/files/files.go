@@ -2,6 +2,8 @@
 package files
 
 import (
+	"archive/zip"
+	"bufio"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -10,9 +12,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/lyibai/hophome/internal/wire"
 )
@@ -36,6 +40,10 @@ type req struct {
 	To   string `json:"to"`
 	Size int64  `json:"size"`
 	Over bool   `json:"over"`
+	All  bool   `json:"all"` // 建文件夹时，上层没有的一起建，已经有了也行
+	At   int64  `json:"at"`  // 下载从这里接着传
+	Mod  int64  `json:"mod"` // 接着传时，文件要还是这个时间的那一份
+	Key  string `json:"key"` // 上传的编号；断线后凭它接着传
 }
 
 type item struct {
@@ -52,6 +60,7 @@ type upload struct {
 	size, got int64
 	told      int64
 	over      bool
+	keep      bool // 断线后留着没传完的，等对方回来接着传
 }
 
 type service struct {
@@ -89,8 +98,12 @@ func Run(ctx context.Context, c Conn) {
 	defer stop()
 	s := &service{c: c, ctx: ctx, gets: map[uint32]context.CancelFunc{}, ups: map[uint32]*upload{}}
 	defer func() {
-		for id := range s.ups {
-			s.drop(id)
+		for id, u := range s.ups {
+			if u.keep {
+				u.f.Close()
+			} else {
+				s.drop(id)
+			}
 		}
 	}()
 	for {
@@ -135,11 +148,15 @@ func (s *service) handle(m req) error {
 	case "list":
 		return s.list(m.ID, p)
 	case "get":
-		return s.get(m.ID, p)
+		return s.get(m, p)
 	case "put":
 		return s.put(m, p)
 	case "mkdir":
-		if err := os.Mkdir(p, 0o755); err != nil {
+		mk := os.Mkdir
+		if m.All {
+			mk = os.MkdirAll
+		}
+		if err := mk(p, 0o755); err != nil {
 			return err
 		}
 	case "move":
@@ -174,6 +191,9 @@ func (s *service) list(id uint32, p string) error {
 	r := make([]item, 0, min(len(es), most))
 	for _, e := range es[:min(len(es), most)] {
 		if strings.HasSuffix(e.Name(), partExt) {
+			if st, err := e.Info(); err == nil && st.Mode().IsRegular() && time.Since(st.ModTime()) > partKeep { // 一直没回来接着传
+				os.Remove(filepath.Join(p, e.Name()))
+			}
 			continue
 		}
 		st, err := os.Stat(filepath.Join(p, e.Name())) // 快捷方式按它指向的东西显示
@@ -191,58 +211,156 @@ func (s *service) list(id uint32, p string) error {
 	return s.json(map[string]any{"t": "list", "id": id, "path": p, "up": up, "sep": string(filepath.Separator), "items": r, "cut": cut})
 }
 
-func (s *service) get(id uint32, p string) error {
+// pump 把写进来的内容切成块发给对方
+type pump struct {
+	s   *service
+	ctx context.Context
+	id  uint32
+	off int64
+}
+
+func (p *pump) Write(b []byte) (n int, err error) {
+	for len(b) > 0 {
+		if err = p.ctx.Err(); err != nil {
+			return
+		}
+		k := min(len(b), block)
+		m := make([]byte, head+k)
+		m[0] = wire.File
+		binary.BigEndian.PutUint32(m[1:], p.id)
+		binary.BigEndian.PutUint64(m[5:], uint64(p.off))
+		copy(m[head:], b[:k])
+		if err = p.s.c.Send(m); err != nil {
+			return
+		}
+		b, n, p.off = b[k:], n+k, p.off+int64(k)
+	}
+	return
+}
+
+func (s *service) get(m req, p string) error {
 	st, err := os.Stat(p)
 	if err != nil {
 		return err
 	}
-	if !st.Mode().IsRegular() { // 设备、管道会一直读不完
+	if !st.Mode().IsRegular() && !st.IsDir() { // 设备、管道会一直读不完
 		return errors.New("这不是普通文件")
 	}
-	f, err := os.Open(p)
-	if err != nil {
-		return err
+	var f *os.File
+	if !st.IsDir() {
+		if f, err = os.Open(p); err != nil {
+			return err
+		}
+		if m.At > 0 {
+			if m.At > st.Size() || m.Mod != st.ModTime().UnixMilli() {
+				f.Close()
+				return errors.New("这个文件已经变了，请重新下载")
+			}
+			if _, err = f.Seek(m.At, io.SeekStart); err != nil {
+				f.Close()
+				return err
+			}
+		}
 	}
 	ctx, stop := context.WithCancel(s.ctx)
 	s.mu.Lock()
-	if len(s.gets) >= 4 || s.gets[id] != nil {
+	if len(s.gets) >= 4 || s.gets[m.ID] != nil {
 		s.mu.Unlock()
 		stop()
-		f.Close()
+		if f != nil {
+			f.Close()
+		}
 		return errors.New("同时下载的文件太多")
 	}
-	s.gets[id] = stop
+	s.gets[m.ID] = stop
 	s.mu.Unlock()
-	s.json(map[string]any{"t": "get", "id": id, "size": st.Size(), "name": filepath.Base(p)})
+	r := map[string]any{"t": "get", "id": m.ID, "size": st.Size(), "mod": st.ModTime().UnixMilli(), "name": filepath.Base(p)}
+	if f == nil {
+		r["size"] = 0 // 打包好才知道
+	}
+	s.json(r)
 	go func() {
-		defer func() { stop(); f.Close(); s.mu.Lock(); delete(s.gets, id); s.mu.Unlock() }()
-		var off int64
-		for ctx.Err() == nil {
-			b := make([]byte, head+block)
-			n, err := io.ReadFull(f, b[head:])
-			if n > 0 {
-				b[0] = wire.File
-				binary.BigEndian.PutUint32(b[1:], id)
-				binary.BigEndian.PutUint64(b[5:], uint64(off))
-				if s.c.Send(b[:head+n]) != nil {
-					return
-				}
-				off += int64(n)
-			}
-			if err == io.EOF || err == io.ErrUnexpectedEOF {
-				s.json(map[string]any{"t": "done", "id": id, "size": off})
-				return
-			}
-			if err != nil {
-				s.fail(id, err)
-				return
-			}
+		defer func() { stop(); s.mu.Lock(); delete(s.gets, m.ID); s.mu.Unlock() }()
+		w, skip := &pump{s: s, ctx: ctx, id: m.ID, off: m.At}, 0
+		var err error
+		if f == nil {
+			skip, err = pack(w, p)
+		} else {
+			_, err = io.CopyBuffer(w, struct{ io.Reader }{f}, make([]byte, block))
+			f.Close()
 		}
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			s.fail(m.ID, err)
+			return
+		}
+		s.json(map[string]any{"t": "done", "id": m.ID, "size": w.off, "skip": skip})
 	}()
 	return nil
 }
 
-const partExt = ".hophome-part"
+// pack 边读边打包成 zip，不在硬盘上留临时文件。不跟着快捷方式走，免得绕圈；读不了的跳过
+func pack(w io.Writer, dir string) (skip int, err error) {
+	b := bufio.NewWriterSize(w, block)
+	z := zip.NewWriter(b)
+	if dir, err = filepath.EvalSymlinks(dir); err != nil { // 「文稿」这类文件夹本身可能就是个快捷方式
+		return
+	}
+	root := filepath.Dir(dir)
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			skip++
+			return nil
+		}
+		n, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		if n = filepath.ToSlash(n); d.IsDir() {
+			if n != "." {
+				_, err = z.Create(n + "/")
+			}
+			return err
+		}
+		if !d.Type().IsRegular() || strings.HasSuffix(n, partExt) {
+			return nil
+		}
+		st, err := d.Info()
+		if err != nil {
+			skip++
+			return nil
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			skip++
+			return nil
+		}
+		defer f.Close()
+		o, err := z.CreateHeader(&zip.FileHeader{Name: n, Method: zip.Store, Modified: st.ModTime()})
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(o, f)
+		return err
+	})
+	if err == nil {
+		err = z.Close()
+	}
+	if err == nil {
+		err = b.Flush()
+	}
+	return
+}
+
+const (
+	partExt  = ".hophome-part"
+	partKeep = 24 * time.Hour
+)
+
+// partKey 上传的编号会用在文件名里，只收 32 个十六进制字符
+var partKey = regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString
 
 func (s *service) put(m req, p string) error {
 	if m.Size < 0 || s.ups[m.ID] != nil || len(s.ups) >= 4 {
@@ -251,16 +369,42 @@ func (s *service) put(m req, p string) error {
 	if st, err := os.Stat(p); err == nil && (!m.Over || !st.Mode().IsRegular()) {
 		return fs.ErrExist
 	}
-	f, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+".*"+partExt)
+	f, got, err := part(p, m.Key, m.Size)
 	if err != nil {
 		return err
 	}
-	s.ups[m.ID] = &upload{f: f, part: f.Name(), to: p, size: m.Size, over: m.Over}
-	s.json(map[string]any{"t": "go", "id": m.ID})
-	if m.Size == 0 {
-		return s.finish(m.ID)
+	s.ups[m.ID] = &upload{f: f, part: f.Name(), to: p, size: m.Size, got: got, told: got, over: m.Over, keep: m.Key != ""}
+	s.json(map[string]any{"t": "go", "id": m.ID, "at": got})
+	if m.Size == got {
+		if err := s.finish(m.ID); err != nil {
+			s.drop(m.ID)
+			return err
+		}
 	}
 	return nil
+}
+
+// part 打开还没传完的那一份，没有就新建。got 是已经有了多少
+func part(p, key string, size int64) (f *os.File, got int64, err error) {
+	if key == "" {
+		f, err = os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+".*"+partExt)
+		return
+	}
+	if !partKey(key) {
+		return nil, 0, errPath
+	}
+	n := filepath.Join(filepath.Dir(p), "."+key+partExt)
+	if st, e := os.Lstat(n); e == nil && st.Mode().IsRegular() && st.Size() <= size {
+		if f, err = os.OpenFile(n, os.O_WRONLY, 0); err != nil {
+			return nil, 0, err
+		}
+		if got, err = f.Seek(0, io.SeekEnd); err != nil {
+			f.Close()
+		}
+		return
+	}
+	f, err = os.OpenFile(n, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	return
 }
 
 func (s *service) chunk(id uint32, off int64, b []byte) {

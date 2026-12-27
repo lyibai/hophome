@@ -20,7 +20,7 @@ func (t unixTTY) Resize(c, r int) {
 }
 func (t unixTTY) Close() error { t.c.Process.Kill(); err := t.File.Close(); go t.c.Wait(); return err }
 
-func open(cols, rows int) (tty, error) {
+func open(cols, rows int) (TTY, error) {
 	sh := os.Getenv("SHELL")
 	if _, err := os.Stat(sh); err != nil {
 		if sh = "/bin/bash"; runtime.GOOS == "darwin" {

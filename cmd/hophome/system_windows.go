@@ -23,6 +23,7 @@ import (
 	"github.com/lyibai/hophome/internal/helper"
 	"github.com/lyibai/hophome/internal/host"
 	"github.com/lyibai/hophome/internal/say"
+	"github.com/lyibai/hophome/internal/shell"
 )
 
 /* 可选的系统服务：只有它才能在锁屏、登录界面和管理员确认窗口上操作。
@@ -253,7 +254,9 @@ func (v *service) Execute(_ []string, r <-chan svc.ChangeRequest, s chan<- svc.S
 				v.do(c, n, helper.Job{What: what}, func() (*helper.Proc, error) { return v.spawn(activeSession(), false) }, func() bool { return false })
 			}
 		}
-		h.Files, h.Shell = as("files"), as("shell")
+		h.Files = as("files")
+		run := as("shell")
+		h.Shell.Open = shell.Far(func(c context.Context, n shell.Conn) { run(c, n) })
 		h.Notify = func(title, msg string, urgent bool) {
 			if urgent {
 				desk.Notify(title, msg, true)

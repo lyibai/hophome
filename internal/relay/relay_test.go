@@ -98,12 +98,12 @@ func TestPipeAndLimits(t *testing.T) {
 		t.Fatal("超过会话上限没有拒绝：", err)
 	}
 	b := dial(t, u, "/v1/join/"+m["c"])
-	if _, err := read(t, dial(t, u, "/v1/join/"+m["c"])); websocket.CloseStatus(err) != 4404 {
-		t.Fatal("同一张票用了两次：", err)
-	}
-	a.Write(t.Context(), websocket.MessageBinary, []byte("x"))
+	a.Write(t.Context(), websocket.MessageBinary, []byte("x")) // 先确认 b 已经用掉了票，再试第二次
 	if _, x, err := b.Read(t.Context()); err != nil || string(x) != "x" {
 		t.Fatal(string(x), err)
+	}
+	if _, err := read(t, dial(t, u, "/v1/join/"+m["c"])); websocket.CloseStatus(err) != 4404 {
+		t.Fatal("同一张票用了两次：", err)
 	}
 	if _, err := read(t, a); err == nil || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal("空闲后没有断开：", err)
