@@ -19,6 +19,21 @@ hophome relay -domain relay.example.com -share yes -owner "Your name" -region Sy
 
 Without `-share`, the first run in a terminal explains this and asks; pressing Enter means yes. When started by a script or service it does not ask and does not share, so say `-share yes` explicitly. Turn it off at any time with `-share no`.
 
+### Start at boot
+
+On a Linux server with systemd, `-install` sets it up as a service:
+
+```sh
+sudo ./hophome relay -install -domain relay.example.com -share yes -owner "Your name" -region Sydney
+```
+
+It runs as its own `hophome-relay` user, not root, and can write only to `/var/lib/hophome-relay`. Certificates and keys are there; back up `relay.json`. To change options, edit the whole command and run it again.
+
+```sh
+journalctl -u hophome-relay -e          # log
+sudo hophome-relay relay uninstall      # remove; certificates and keys stay
+```
+
 ## Limits
 
 These defaults are provisional until there is trial data.
@@ -39,7 +54,7 @@ On your relay, your computers are exempt from the total, monthly and hourly limi
 
 ```sh
 hophome id                        # on the computer: prints its ID
-hophome relay vouch <ID>          # on the relay, in the directory it runs in
+hophome relay vouch <ID>          # on the relay; with sudo if it is a service, otherwise in the directory it runs in
 hophome setup -vouch <credential> # back on the computer
 ```
 

@@ -36,6 +36,7 @@ There is no public relay and no packaged release yet. You need to build it, and 
 # On the server (open TCP 80 and 443, and UDP 3478)
 ./build.sh relay
 hophome relay -domain relay.example.com     # or: hophome relay -ip your-public-address
+# when it works, add -install (with sudo) to run it as a service at boot
 
 # On the computer you want to reach: double-click the program, or
 ./build.sh linux                            # also: windows, mac-arm64, mac-amd64
@@ -45,7 +46,7 @@ hophome install                             # then scan the QR code
 
 HopHome then starts whenever you log in. It runs as your user, without administrator rights, so the computer must be logged in. On a Mac, allow Screen Recording and Accessibility in System Settings → Privacy & Security.
 
-Run `hophome -h` for all commands. The interface follows your system language.
+If you cannot connect, run `hophome check`: it checks each step and says what is wrong. Run `hophome -h` for all commands. The interface follows your system language.
 
 ## Status
 
