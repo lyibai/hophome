@@ -353,12 +353,16 @@ func (s *Session) Recv(ctx context.Context) ([]byte, error) {
 
 func (s *Session) recv(x *path, b []byte) {
 	kind, seq, p, err := s.c.Open(b)
-	if err != nil { // 有人动过手脚：不猜、不忽略，直接断开
-		s.Close(err)
-		return
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err != nil { // 有人动过手脚：不猜、不忽略，扔掉这条线路。它是唯一的一条时，会话随之断开
+		if s.paths[x.id] == x && len(s.paths) == 1 {
+			s.stop(err)
+		} else {
+			s.dropLocked(x)
+		}
+		return
+	}
 	x.seen, x.proved = time.Now(), true
 	s.pOnce.Do(func() { close(s.proved) })
 	if kind == e2e.Ctl {
@@ -419,7 +423,7 @@ func (s *Session) ctl(x *path, p []byte) {
 		s.ctlLocked(x, append([]byte{opPong}, p[1:]...))
 	case len(p) == 10 && p[0] == opPong && p[1] == x.id:
 		if d := time.Duration(time.Now().UnixNano() - int64(binary.BigEndian.Uint64(p[2:]))); d > 0 && d < time.Minute {
-			if x.rtt == 0 {
+			if x.rtt == 0 || d < x.rtt/2 { // 第一个来回可能压在还没接通的线路上，慢得多，不能让它拖累后面的
 				x.rtt = d
 			}
 			x.rtt = (x.rtt*3 + d) / 4

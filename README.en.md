@@ -1,42 +1,58 @@
 # HopHome (一跳到家)
 
-Control your own computers from any browser, wherever you are. No account, no admin console, and the relay cannot see your screen. [中文说明](README.md) is the full version.
+**Away from home, one hop from your computer.** Control your own computers from any browser. No account, no admin console, and relays cannot see your screen.
 
-> **This is a first prototype.** It has had no independent security review. Use it on unimportant computers first. The interface is currently in Chinese only.
+[中文](README.md) · [Security design (Chinese)](docs/SECURITY.md) · [Share a relay](docs/RELAY.en.md) · [Contributing](CONTRIBUTING.en.md)
 
-## How it works
+> **This is a trial version.** It has had no independent security review, and the Windows and macOS builds have not been tried on real computers. Use it on unimportant computers first.
 
-HopHome keeps several routes open, measures them continuously and uses the faster one:
+## Why
 
-1. **Direct**, between your two devices.
-2. **Through another computer of yours**, when a direct connection is not possible.
-3. **Through a relay**, which only forwards encrypted data.
+Remote control across regions is often slow because the picture takes a detour through a distant server. HopHome keeps several routes open, measures them continuously and uses the fastest:
 
-If a route drops, the session moves to another one and resends whatever was lost.
+| Route | When | Whose network |
+|---|---|---|
+| Direct | both networks allow it | yours |
+| Through another computer of yours | no direct route, but another computer is online | yours |
+| Through a relay | the others fail or are slower; several relays stay connected | the relay's |
 
-Pairing is by a one-time QR code. Traffic is encrypted end to end with the Noise protocol (X25519, AES-256-GCM, SHA-256). The list of allowed devices lives only on the computer being controlled. A relay can still see IP addresses, connection times and traffic volume, and you must trust the site that serves the web interface. See the [security design](docs/SECURITY.md) (in Chinese).
+If a route drops, the session moves to another one and resends whatever was lost. There are no cross-region measurements yet, so no numbers are given here.
+
+## What it does
+
+- **Remote desktop** with mouse, keyboard, touch, clipboard, sound and several screens.
+- **Files**: upload, download, rename and delete.
+- **Terminal** in the browser.
+- **One-time help**: someone helps you once, after you approve it on the spot. They only get the screen, and nothing is remembered afterwards.
+- **Lost a phone?** Remove it from another device and it is disconnected at once. Your other devices are told whenever a new one is paired.
+
+Everything is encrypted between your two devices with the Noise protocol (X25519, AES-256-GCM, SHA-256). The list of allowed devices lives only on the computer being controlled. There is no recording. A relay can still see IP addresses, connection times and traffic volume, and you must trust the site that serves the web page.
 
 ## Try it
 
-There is no public relay yet, so you need a server with a domain name. Building needs Go 1.26 or later; the required packages are listed in `build.sh`.
+There is no public relay and no packaged release yet. You need to build it, and a server with a public address; a domain is optional. Building needs Go 1.26 or later, and the packages listed in `build.sh`.
 
 ```sh
 # On the server (open TCP 80 and 443, and UDP 3478)
-CGO_ENABLED=0 go build -o dist/hophome-relay ./cmd/hophome
-./dist/hophome-relay relay -domain relay.example.com
+./build.sh relay
+hophome relay -domain relay.example.com     # or: hophome relay -ip your-public-address
 
-# On the computer you want to control
-./build.sh linux
-./dist/hophome setup -relay https://relay.example.com
-./dist/hophome run      # scan the QR code it prints
+# On the computer you want to reach: double-click the program, or
+./build.sh linux                            # also: windows, mac-arm64, mac-amd64
+hophome setup -relay https://relay.example.com
+hophome install                             # then scan the QR code
 ```
+
+HopHome then starts whenever you log in. It runs as your user, without administrator rights, so the computer must be logged in. On a Mac, allow Screen Recording and Accessibility in System Settings → Privacy & Security.
+
+Run `hophome -h` for all commands. The interface follows your system language.
 
 ## Status
 
-- Linux (X11) hosts work and are covered by automated tests.
-- Windows hosts compile but have not been tried on a real Windows computer.
-- macOS hosts are not supported yet.
-- The web interface has been tested in Chromium only.
-- Cross-region speed has not been measured yet.
+- Linux (X11) hosts work and are covered by automated tests. Wayland is not supported.
+- Windows hosts compile but have **not been tried on a real Windows computer**. The lock screen and administrator prompts cannot be controlled.
+- macOS 13+ hosts compile but have **not been tried on a real Mac**. The build is not signed by an Apple developer account, so macOS blocks it the first time.
+- The web page has been tested in Chromium only, including an emulated phone.
+- Signed updates and the signed relay list work in tests, but there is no first release or public list yet.
 
 Licensed under [AGPL-3.0](LICENSE).

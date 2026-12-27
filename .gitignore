@@ -4,3 +4,5 @@
 /hophome
 *.exe
 *.env
+/dist-*/
+.DS_Store

@@ -408,7 +408,7 @@ func (d *desktop) captureLoop() {
 			data = jpegTiles(prev, cap.W, cap.H, dirty, clampi(92-useq, 30, 90))
 		}
 		if err != nil {
-			log.Printf("编码错误，重建编码器: %v", err)
+			log.Printf("编码错误，重建编码器：%v", err)
 			d.mu.Lock()
 			d.reopen = true
 			d.mu.Unlock()

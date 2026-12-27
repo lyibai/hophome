@@ -1,4 +1,4 @@
-//go:build cgo && (linux || windows)
+//go:build cgo && (linux || windows || darwin)
 
 // Package platform 屏幕采集与输入注入（C 实现见 plat_linux.c / plat_windows.c）
 package platform
@@ -6,6 +6,7 @@ package platform
 /*
 #cgo linux LDFLAGS: -ldl -lX11 -lXext -lXtst -lXfixes -lXdamage -lXrandr
 #cgo windows LDFLAGS: -ld3d11 -ldxgi -lgdi32 -luser32 -lole32 -loleaut32 -luuid
+#cgo darwin LDFLAGS: -framework CoreFoundation -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework IOSurface -framework AppKit -framework Foundation -framework ScreenCaptureKit -lobjc
 #include "plat.h"
 #include <stdlib.h>
 */

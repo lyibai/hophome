@@ -4,6 +4,7 @@ package codec
 /*
 #cgo CFLAGS: -O3
 #cgo linux,amd64 windows,amd64 CFLAGS: -march=x86-64-v2
+#cgo darwin LDFLAGS: -laom -lvpx
 #cgo linux LDFLAGS: -laom -lvpx -lm -lpthread
 #cgo windows LDFLAGS: -laom -lvpx -static -lwinpthread
 #include "codec.h"

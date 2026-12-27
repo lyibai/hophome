@@ -26,6 +26,7 @@ type Conn interface {
 type Opts struct {
 	ViewOnly bool
 	NoClip   bool
+	NoSound  bool
 }
 
 // 画质档：运动时基准 q、静止后清晰化目标 q（0 最清晰，63 最省）
@@ -66,6 +67,7 @@ type desktop struct {
 	pressed      map[string]bool
 	btn          [5]bool
 	kinds        map[uint64]bool
+	mute         func() // 停掉正在传的声音
 }
 
 func (d *desktop) kick() {
@@ -176,6 +178,8 @@ func (d *desktop) handle(m map[string]any, inq chan map[string]any) bool {
 		d.mu.Lock()
 		d.stat = m["on"] == true
 		d.mu.Unlock()
+	case "sound":
+		d.setSound(m["on"] == true)
 	case "clip":
 		if s := str(m["s"]); !d.opts.ViewOnly && !d.opts.NoClip && len(s) < 1<<20 {
 			setClipboard(s)

@@ -49,12 +49,6 @@ const (
 	frameMax  = 64 << 10
 )
 
-var api = func() *webrtc.API {
-	var e webrtc.SettingEngine
-	e.DetachDataChannels() // 自己读写，读得慢时对方会自动放慢
-	return webrtc.NewAPI(webrtc.WithSettingEngine(e))
-}()
-
 type dcPipe struct {
 	pc   *webrtc.PeerConnection
 	dc   *webrtc.DataChannel
@@ -64,12 +58,12 @@ type dcPipe struct {
 	once sync.Once
 }
 
-func newPC(stun []string) (*webrtc.PeerConnection, error) {
+func (n *Net) newPC(stun []string) (*webrtc.PeerConnection, error) {
 	cfg := webrtc.Configuration{}
 	if len(stun) > 0 {
 		cfg.ICEServers = []webrtc.ICEServer{{URLs: stun}}
 	}
-	return api.NewPeerConnection(cfg)
+	return n.make().NewPeerConnection(cfg)
 }
 
 func (p *dcPipe) Write(b []byte) error {
@@ -120,18 +114,22 @@ func open(pc *webrtc.PeerConnection, dc *webrtc.DataChannel, f func(*dcPipe)) {
 	})
 }
 
-func gather(ctx context.Context, pc *webrtc.PeerConnection, d webrtc.SessionDescription) (string, error) {
+func (n *Net) gather(ctx context.Context, pc *webrtc.PeerConnection, d webrtc.SessionDescription) (string, error) {
 	done := webrtc.GatheringCompletePromise(pc)
 	if err := pc.SetLocalDescription(d); err != nil {
 		return "", err
 	}
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second): // 有的网卡一直等不到结果，先用已经拿到的
+	case <-time.After(2 * time.Second): // 有的网卡一直等不到结果，先用已经拿到的
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
-	return pc.LocalDescription().SDP, nil
+	sdp := pc.LocalDescription().SDP
+	if n.open != nil {
+		sdp = n.open(sdp)
+	}
+	return sdp, nil
 }
 
 // giveUp 过了时间还没连上就收掉
@@ -145,8 +143,8 @@ func giveUp(pc *webrtc.PeerConnection, opened <-chan struct{}) {
 	}()
 }
 
-func answer(ctx context.Context, sdp string, stun []string, f func(*dcPipe)) (string, *webrtc.PeerConnection, error) {
-	pc, err := newPC(stun)
+func (n *Net) answer(ctx context.Context, sdp string, stun []string, f func(*dcPipe)) (string, *webrtc.PeerConnection, error) {
+	pc, err := n.newPC(stun)
 	if err != nil {
 		return "", nil, err
 	}
@@ -162,7 +160,7 @@ func answer(ctx context.Context, sdp string, stun []string, f func(*dcPipe)) (st
 	}
 	a, err := pc.CreateAnswer(nil)
 	if err == nil {
-		sdp, err = gather(ctx, pc, a)
+		sdp, err = n.gather(ctx, pc, a)
 	}
 	if err != nil {
 		pc.Close()
@@ -172,8 +170,8 @@ func answer(ctx context.Context, sdp string, stun []string, f func(*dcPipe)) (st
 }
 
 // Answer 应答一次直连请求，连通后把它加进会话。请求本身是从加密会话里收到的，中继改不了
-func Answer(ctx context.Context, s *Session, id byte, kind, sdp string, stun []string) (string, error) {
-	a, _, err := answer(ctx, sdp, stun, func(p *dcPipe) {
+func (n *Net) Answer(ctx context.Context, s *Session, id byte, kind, sdp string, stun []string) (string, error) {
+	a, _, err := n.answer(ctx, sdp, stun, func(p *dcPipe) {
 		recv, gone := s.Add(id, kind, p)
 		go p.pump(recv, gone)
 	})
@@ -181,12 +179,12 @@ func Answer(ctx context.Context, s *Session, id byte, kind, sdp string, stun []s
 }
 
 // Offer 发起直连，返回请求和收到应答后要调用的函数
-func Offer(ctx context.Context, stun []string, f func(Pipe, func(recv func([]byte), gone func()))) (string, func(string) error, error) {
-	return offer(ctx, stun, func(p *dcPipe) { f(p, func(r func([]byte), g func()) { go p.pump(r, g) }) })
+func (n *Net) Offer(ctx context.Context, stun []string, f func(Pipe, func(recv func([]byte), gone func()))) (string, func(string) error, error) {
+	return n.offer(ctx, stun, func(p *dcPipe) { f(p, func(r func([]byte), g func()) { go p.pump(r, g) }) })
 }
 
-func offer(ctx context.Context, stun []string, f func(*dcPipe)) (string, func(string) error, error) {
-	pc, err := newPC(stun)
+func (n *Net) offer(ctx context.Context, stun []string, f func(*dcPipe)) (string, func(string) error, error) {
+	pc, err := n.newPC(stun)
 	if err != nil {
 		return "", nil, err
 	}
@@ -203,7 +201,7 @@ func offer(ctx context.Context, stun []string, f func(*dcPipe)) (string, func(st
 		pc.Close()
 		return "", nil, err
 	}
-	sdp, err := gather(ctx, pc, o)
+	sdp, err := n.gather(ctx, pc, o)
 	if err != nil {
 		pc.Close()
 		return "", nil, err
@@ -219,6 +217,7 @@ const maxBridges = 4
 
 type Bridges struct {
 	ICE []string
+	Net *Net
 	mu  sync.Mutex
 	m   map[byte]*bridge
 	end bool
@@ -232,6 +231,7 @@ type bridge struct {
 }
 
 func (g *bridge) join(set func()) {
+
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	set()
@@ -282,17 +282,23 @@ func (s *Bridges) Open(ctx context.Context, id byte, sdp string) (ans, off strin
 	}
 	s.m[id] = g
 	s.mu.Unlock()
-	if ans, _, err = answer(ctx, sdp, s.ICE, func(p *dcPipe) { g.join(func() { g.a = p }) }); err != nil {
-		return
-	}
-	off, fin, err := offer(ctx, s.ICE, func(p *dcPipe) { g.join(func() { g.b = p }) })
+	var fin func(string) error
+	var e2 error
+	done := make(chan struct{})
+	go func() { // 两头同时准备，少等一半
+		defer close(done)
+		off, fin, e2 = s.Net.offer(ctx, s.ICE, func(p *dcPipe) { g.join(func() { g.b = p }) })
+	}()
+	ans, _, err = s.Net.answer(ctx, sdp, s.ICE, func(p *dcPipe) { g.join(func() { g.a = p }) })
+	<-done
 	s.mu.Lock()
 	g.finish = fin
 	s.mu.Unlock()
-	return
+	return ans, off, errors.Join(err, e2)
 }
 
 func (s *Bridges) Finish(id byte, sdp string) {
+
 	s.mu.Lock()
 	var f func(string) error
 	if g := s.m[id]; g != nil {

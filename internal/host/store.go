@@ -10,7 +10,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +21,9 @@ import (
 
 	"github.com/lyibai/hophome/internal/e2e"
 	"github.com/lyibai/hophome/internal/relay"
+	"github.com/lyibai/hophome/internal/roster"
+
+	"github.com/lyibai/hophome/internal/say"
 )
 
 // Device 一台已配对的设备
@@ -28,12 +32,20 @@ type Device struct {
 	Name     string    `json:"name"`
 	ViewOnly bool      `json:"view_only,omitempty"`
 	NoClip   bool      `json:"no_clip,omitempty"`
+	NoFiles  bool      `json:"no_files,omitempty"`
+	NoShell  bool      `json:"no_shell,omitempty"`
 	Bridge   bool      `json:"bridge"` // 可以借这台电脑的网络，中转到它自己的其他设备
 	Added    time.Time `json:"added"`
+	Seen     time.Time `json:"seen,omitzero"` // 上次连入，之后新配对的设备会告诉它
 }
 
 // ID 给人看和输入用的短编号
 func (d Device) ID() string { h := sha256.Sum256(d.Key); return hex.EncodeToString(h[:4]) }
+
+// same 权限有没有变
+func (d Device) same(o Device) bool {
+	return d.ViewOnly == o.ViewOnly && d.NoClip == o.NoClip && d.NoFiles == o.NoFiles && d.NoShell == o.NoShell && d.Bridge == o.Bridge
+}
 
 // Invite 一次性的配对口令，写在二维码里
 type Invite struct {
@@ -43,14 +55,19 @@ type Invite struct {
 }
 
 type Config struct {
-	Name    string   `json:"name"`
-	Seed    []byte   `json:"seed"`   // 端到端加密用的长期私钥
-	Rendez  []byte   `json:"rendez"` // 只用来在中继上挂号的私钥
-	Relays  []string `json:"relays"`
-	Page    string   `json:"page"` // 操作界面的网址
-	STUN    []string `json:"stun,omitempty"`
-	Devices []Device `json:"devices"`
-	Invite  *Invite  `json:"invite,omitempty"`
+	Name    string          `json:"name"`
+	Seed    []byte          `json:"seed"`            // 端到端加密用的长期私钥
+	Rendez  []byte          `json:"rendez"`          // 只用来在中继上挂号的私钥
+	Relays  []string        `json:"relays"`          // 自己指定的中继；填了就不用名单里的
+	Lists   []roster.Source `json:"lists,omitempty"` // 中继名单，可以有几份；不填就用软件自带的
+	Using   []string        `json:"using,omitempty"` // 从名单里挑中、正在用的，由后台程序写
+	Vouch   string          `json:"vouch,omitempty"` // 贡献凭证
+	Port    int             `json:"port,omitempty"`  // 固定的 UDP 端口，并请路由器打开它；0 是不用
+	Page    string          `json:"page"`            // 操作界面的网址
+	STUN    []string        `json:"stun,omitempty"`
+	Devices []Device        `json:"devices"`
+	Invite  *Invite         `json:"invite,omitempty"`
+	Temp    bool            `json:"temp,omitempty"` // 临时协助用的一次性身份
 }
 
 func (c *Config) Key() e2e.Key {
@@ -61,6 +78,39 @@ func (c *Config) Rendezvous() ed25519.PrivateKey { return ed25519.NewKeyFromSeed
 func (c *Config) Mailbox() string {
 	return relay.ID(c.Rendezvous().Public().(ed25519.PublicKey))
 }
+
+// At 现在能在哪些中继上找到这台电脑
+func (c *Config) At() []string {
+	if len(c.Relays) > 0 {
+		return c.Relays
+	}
+	return c.Using
+}
+
+// Sources 中继名单从哪里来
+func (c *Config) Sources() []roster.Source {
+	if len(c.Relays) > 0 {
+		return nil
+	}
+	if len(c.Lists) > 0 {
+		return c.Lists
+	}
+	return roster.Default()
+}
+
+func (c *Config) stun() []string {
+	if len(c.STUN) > 0 {
+		return c.STUN
+	}
+	r := []string{}
+	for _, x := range c.At() {
+		if u, err := url.Parse(x); err == nil && len(r) < 3 {
+			r = append(r, "stun:"+net.JoinHostPort(u.Hostname(), "3478"))
+		}
+	}
+	return r
+}
+
 func (c *Config) Find(key []byte) *Device {
 	for i := range c.Devices {
 		if string(c.Devices[i].Key) == string(key) {
@@ -171,7 +221,14 @@ func (s *Store) NewInvite(view bool, ttl time.Duration) (*Config, error) {
 
 // Link 配对链接。口令放在 # 后面，浏览器不会把它发给网站
 func (c *Config) Link() string {
-	b, _ := json.Marshal(map[string]any{"v": 1, "k": base64.RawURLEncoding.EncodeToString(c.Key().Public), "m": c.Mailbox(), "s": base64.RawURLEncoding.EncodeToString(c.Invite.Secret), "r": c.Relays})
+	m := map[string]any{"v": 1, "k": base64.RawURLEncoding.EncodeToString(c.Key().Public), "m": c.Mailbox(), "s": base64.RawURLEncoding.EncodeToString(c.Invite.Secret), "r": c.At()}
+	if l := c.Sources(); l != nil {
+		m["l"] = l
+	}
+	if c.Temp {
+		m["t"] = 1
+	}
+	b, _ := json.Marshal(m)
 	return strings.TrimRight(c.Page, "/") + "/#p=" + base64.RawURLEncoding.EncodeToString(b)
 }
 
@@ -232,7 +289,7 @@ func (s *Store) Remove(id string) error {
 		n := len(c.Devices)
 		c.Devices = slices.DeleteFunc(c.Devices, func(d Device) bool { return d.ID() == id })
 		if len(c.Devices) == n {
-			return fmt.Errorf("没有编号为 %s 的设备", id)
+			return errors.New(say.F("没有编号为 %s 的设备", id))
 		}
 		return nil
 	})

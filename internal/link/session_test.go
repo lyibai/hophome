@@ -243,3 +243,23 @@ func TestReplayWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestTamperDropsOnlyThatPath(t *testing.T) { // 一台中继动手脚，不能连累别的线路
+	t.Parallel()
+	a, b := pair(t)
+	ab, _, _ := connect(a, b, 0, "relay", 0)
+	connect(a, b, 1, "relay", 20*time.Millisecond)
+	until(t, "连通", func() bool { _, r := a.Path(); return r > 0 })
+	time.Sleep(300 * time.Millisecond)
+	ab.mu.Lock()
+	ab.hook = func(f []byte) [][]byte { f = bytes.Clone(f); f[len(f)/2] ^= 1; return [][]byte{f, f} }
+	ab.mu.Unlock()
+	for _, m := range []string{"一", "二"} {
+		a.Send([]byte(m))
+		c, stop := context.WithTimeout(t.Context(), 10*time.Second)
+		if g, err := b.Recv(c); err != nil || string(g) != m {
+			t.Fatalf("%q %v", g, err)
+		}
+		stop()
+	}
+}
