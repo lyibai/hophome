@@ -405,3 +405,84 @@ func TestInviteByDevice(t *testing.T) { // 已配对的设备请另一台进来�
 		t.Fatal("只能看的设备不该能请别人进来")
 	}
 }
+
+func TestLockOnLeave(t *testing.T) { // 自己断开马上锁；掉线等一等，又连上就不锁；没要求就不锁
+	t.Parallel()
+	url, _ := startRelay(t)
+	st := &Store{Dir: t.TempDir()}
+	st.Init("办公室")
+	st.Edit(func(c *Config) error { c.Relays = []string{url}; return nil })
+	c, _ := st.NewInvite(false, time.Minute)
+	locked := make(chan bool, 9)
+	h := New(st)
+	h.Notify = func(string, string, bool) {}
+	h.Desktop = func(ctx context.Context, c desk.Conn, _ desk.Opts) { c.Send([]byte("好")); c.Recv(ctx) }
+	h.CanLock, h.Lock, h.grace = func() bool { return true }, func() error { locked <- true; return nil }, 700*time.Millisecond
+	go h.Run(t.Context())
+	time.Sleep(300 * time.Millisecond)
+	me, v := paired(t, url, c)
+	v.Close(nil)
+	open := func(on bool) *viewer {
+		v := connect(t, url, c, me)
+		if v.wait(t, "ready")["lock"] != true {
+			t.Fatal("没有说能锁屏")
+		}
+		v.Signal(signal{T: "lock", On: on})
+		v.Signal(signal{T: "desktop"})
+		if _, err := v.Recv(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	is := func(want bool, d time.Duration, why string) {
+		t.Helper()
+		select {
+		case <-locked:
+			if !want {
+				t.Fatal("不该锁：" + why)
+			}
+		case <-time.After(d):
+			if want {
+				t.Fatal("没有锁：" + why)
+			}
+		}
+	}
+	v = open(false)
+	v.Signal(signal{T: "bye"})
+	time.Sleep(100 * time.Millisecond)
+	v.Close(nil)
+	is(false, time.Second, "没有要求")
+	v = open(true)
+	v.Close(nil)
+	v = open(true)
+	is(false, 1500*time.Millisecond, "掉线后又连上了")
+	v.Signal(signal{T: "bye"})
+	time.Sleep(100 * time.Millisecond)
+	v.Close(nil)
+	is(true, 600*time.Millisecond, "自己断开")
+	v = open(true)
+	v.Close(nil)
+	is(true, 5*time.Second, "掉线")
+}
+
+func TestRecordsAndRename(t *testing.T) {
+	t.Parallel()
+	url, _ := startRelay(t)
+	st, c := startHost(t, url)
+	me, v := paired(t, url, c)
+	n, _ := st.Load()
+	v.Signal(signal{T: "rename", Device: n.Devices[0].ID(), Name: " 旧手机\n "})
+	if l := v.wait(t, "devices")["list"].([]any); l[0].(map[string]any)["name"] != "旧手机" {
+		t.Fatal(l)
+	}
+	v.Close(nil)
+	v = connect(t, url, c, me)
+	v.wait(t, "ready")
+	v.Signal(signal{T: "log"})
+	if l := v.wait(t, "log")["list"].([]any); len(l) == 0 || l[0].(map[string]any)["what"] != "配对" {
+		t.Fatal(l)
+	}
+	if n, _ = st.Load(); n.Devices[0].Name != "旧手机" {
+		t.Fatal("连上以后名字又变回去了：" + n.Devices[0].Name)
+	}
+}

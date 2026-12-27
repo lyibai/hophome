@@ -274,4 +274,6 @@ var en = map[string]string{
 	"锁屏和管理员确认窗口暂时操作不了。需要的话，用管理员身份运行：hophome install -system": "The lock screen and administrator prompts can't be controlled yet. If you need them, run this as administrator: hophome install -system",
 	"请这台电脑叫醒另一台":     "asked this computer to wake another one",
 	"这个文件已经变了，请重新下载": "This file has changed. Please download it again",
+	"没能锁屏：%s":        "Could not lock the screen: %s",
+	"离开后锁屏":          "locked the screen after leaving",
 }

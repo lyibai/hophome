@@ -25,8 +25,8 @@ try {
   const open = async () => { await page.locator('.pc').getByRole('button', { name: '连接' }).click(); await page.waitForFunction(() => hop.info.w > 0 && document.getElementById('state').hidden, null, { timeout: 40000 }); }; let ok = true;
   await item('画面', async () => { ok = false; await open(); ok = true; await until('有内容', async () => (await frame())[1] > 1); await show('desktop'); return page.evaluate(() => `${hop.info.name} ${hop.info.cap} ${hop.info.w}×${hop.info.h}`); });
   if (ok) {
-    await item('锁屏以后还能看到、能操作', async () => {
-      const a = await frame(); ps('rundll32.exe user32.dll,LockWorkStation'); await until('锁屏', () => ps('(Get-Process LogonUI -ErrorAction SilentlyContinue).Count') !== '0', 20000); await sleep(5000);
+    await item('离开时锁屏；锁上以后还能连上、看到、操作', async () => {
+      const a = await frame(); await page.getByRole('button', { name: '离开时锁屏' }).click(); await page.getByRole('button', { name: '断开', exact: true }).click(); await until('断开后锁屏', () => ps('(Get-Process LogonUI -ErrorAction SilentlyContinue).Count') !== '0', 20000); await sleep(5000); await open(); await page.getByRole('button', { name: '离开时锁屏' }).click();
       await until('画面还在', () => page.evaluate(() => hop.s && document.getElementById('state').hidden)); const b = await frame(); await show('locked'); assert.notEqual(a[0], b[0], '画面没有变成锁屏');
       await page.mouse.click(640, 400); await page.keyboard.press('Space'); await sleep(4000); await page.keyboard.type('abc'); await sleep(2000); const c = await frame(); await show('typed'); assert.notEqual(b[0], c[0], '按键没有反应'); return '画面变了两次';
     });

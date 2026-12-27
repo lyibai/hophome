@@ -23,7 +23,7 @@ import (
 
 // Job 要做的事
 type Job struct {
-	What string    `json:"what"`           // desktop、files、shell、notify
+	What string    `json:"what"`           // desktop、files、shell、notify、lock
 	Text string    `json:"text,omitempty"` // notify 要显示的话
 	Desk desk.Opts `json:"desk"`
 }
@@ -127,6 +127,8 @@ func Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 		files.Run(ctx, c)
 	case "shell":
 		(&shell.Keeper{}).Run(ctx, c, "")
+	case "lock":
+		return desk.Lock()
 	case "notify":
 		desk.Notify("HopHome", j.Text, false)
 	}

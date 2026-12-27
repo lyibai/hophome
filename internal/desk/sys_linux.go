@@ -2,11 +2,13 @@ package desk
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"strings"
 	"time"
 
+	"github.com/godbus/dbus/v5"
 	"github.com/lyibai/hophome/internal/platform"
 )
 
@@ -111,3 +113,56 @@ func Notify(title, msg string, urgent bool) {
 }
 
 func shut() bool { return false }
+
+// lockers 各种桌面的锁屏服务。KDE 也用通用的名字，但别的桌面占着那个名字时不一定会锁
+var lockers = []struct{ own, dest, path, call string }{
+	{"org.gnome.ScreenSaver", "org.gnome.ScreenSaver", "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver.Lock"},
+	{"org.cinnamon.ScreenSaver", "org.cinnamon.ScreenSaver", "/org/cinnamon/ScreenSaver", "org.cinnamon.ScreenSaver.Lock"},
+	{"org.mate.ScreenSaver", "org.mate.ScreenSaver", "/org/mate/ScreenSaver", "org.mate.ScreenSaver.Lock"},
+	{"org.xfce.ScreenSaver", "org.xfce.ScreenSaver", "/org/xfce/ScreenSaver", "org.xfce.ScreenSaver.Lock"},
+	{"org.kde.screensaver", "org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver.Lock"},
+}
+
+// locker 找到这个桌面的锁屏服务。f 是空的时候只看有没有
+func locker(f func(c *dbus.Conn, dest, path, call string) error) error {
+	useDesktopEnv()
+	c, err := dbus.SessionBusPrivateNoAutoStartup() // 没有就算了，不要另外启动一个
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if err = c.Auth(nil); err != nil {
+		return err
+	}
+	if err = c.Hello(); err != nil {
+		return err
+	}
+	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	for _, l := range lockers {
+		var has bool
+		if c.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.NameHasOwner", 0, l.own).Store(&has); has {
+			if f == nil {
+				return nil
+			}
+			return f(c, l.dest, l.path, l.call)
+		}
+	}
+	return errors.ErrUnsupported
+}
+
+// CanLock 能不能替人锁屏，锁了以后还能远程进来解锁。Wayland 桌面锁屏以后能不能操作还没确认，先不提供
+func CanLock() bool { return !platform.Wayland() && locker(nil) == nil }
+
+// Lock 锁屏
+func Lock() error {
+	return locker(func(c *dbus.Conn, dest, path, call string) error {
+		args := []any{}
+		if strings.Contains(dest, "cinnamon") { // 它要一句显示在锁屏上的话
+			args = append(args, "")
+		}
+		ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		return c.Object(dest, dbus.ObjectPath(path)).CallWithContext(ctx, call, 0, args...).Err
+	})
+}

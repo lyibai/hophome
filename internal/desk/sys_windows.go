@@ -223,3 +223,14 @@ func shut() bool {
 	pCloseDesk.Call(h)
 	return false
 }
+
+// CanLock 普通程序看不到锁屏，锁上以后就连不进来了。只有装成系统服务才提供，由服务自己说
+func CanLock() bool { return false }
+
+// Lock 锁屏。要在登录用户自己的进程里调用
+func Lock() error {
+	if r, _, err := u32.NewProc("LockWorkStation").Call(); r == 0 {
+		return err
+	}
+	return nil
+}

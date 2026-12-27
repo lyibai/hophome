@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -50,13 +51,19 @@ type Host struct {
 	Notify  func(title, msg string, urgent bool)
 	Ask     func(name string) bool // 临时协助：每次都要当面同意。不为空时，配对过的设备不会被记住
 
+	CanLock func() bool // 离开时能不能替人锁屏
+	Lock    func() error
+	grace   time.Duration // 掉线后等这么久，没有人再连上才锁屏
+
 	net     *link.Net
 	relays  map[string]context.CancelFunc
 	tickets map[string]*ticket
 
 	mu   sync.Mutex
 	live map[*link.Session]Device
-	door chan struct{} // 同时应门的数量，防止有人不停敲门拖垮这台电脑
+	desk map[int]string // 正在进行的远程桌面，第几次 → 哪台设备
+	turn int            // 每次开始远程桌面加一
+	door chan struct{}  // 同时应门的数量，防止有人不停敲门拖垮这台电脑
 }
 
 // ticket 一个已有的会话，正等着从另一台中继再接一条线路进来
@@ -67,7 +74,7 @@ type ticket struct {
 }
 
 func New(s *Store) *Host {
-	return &Host{Store: s, net: &link.Net{}, relays: map[string]context.CancelFunc{}, tickets: map[string]*ticket{}, Desktop: desk.Run, Files: func(c context.Context, s desk.Conn) { files.Run(c, s) }, Shell: &shell.Keeper{}, Notify: desk.Notify, live: map[*link.Session]Device{}, door: make(chan struct{}, 32)}
+	return &Host{Store: s, net: &link.Net{}, relays: map[string]context.CancelFunc{}, tickets: map[string]*ticket{}, Desktop: desk.Run, Files: func(c context.Context, s desk.Conn) { files.Run(c, s) }, Shell: &shell.Keeper{}, Notify: desk.Notify, CanLock: desk.CanLock, Lock: desk.Lock, grace: time.Minute, desk: map[int]string{}, live: map[*link.Session]Device{}, door: make(chan struct{}, 32)}
 }
 
 // Run 在几台中继上挂号，直到 ctx 结束。坏一台不影响，配置或名单变了会跟着换
@@ -460,11 +467,34 @@ type signal struct {
 	Ticket []byte   `json:"ticket,omitempty"`
 	Device string   `json:"device,omitempty"`
 	Macs   []string `json:"macs,omitempty"`
+	Name   string   `json:"name,omitempty"`
+	On     bool     `json:"on,omitempty"`
 }
 
 // brief 给已配对的设备看的名单，不含公钥
 func brief(d Device, me []byte) map[string]any {
 	return map[string]any{"id": d.ID(), "name": d.Name, "view": d.ViewOnly, "added": d.Added.UnixMilli(), "me": bytes.Equal(d.Key, me)}
+}
+
+// lock 离开时锁屏。自己断开的马上锁；掉线的等一等，可能马上会自动接上。还有别的设备在看时不锁
+func (h *Host) lock(d Device, turn int, now bool) {
+	if !now {
+		time.Sleep(h.grace)
+	}
+	h.mu.Lock()
+	busy := !now && h.turn != turn
+	for _, k := range h.desk {
+		busy = busy || k != string(d.Key) // 自己掉线的那次可能还没收尾，不算
+	}
+	h.mu.Unlock()
+	if busy {
+		return
+	}
+	if err := h.Lock(); err != nil {
+		log.Print(say.F("没能锁屏：%s", say.Err(err)))
+		return
+	}
+	h.Store.Log(d, "离开后锁屏")
 }
 
 func (h *Host) session(ctx context.Context, s *link.Session, d Device, c *Config) error {
@@ -481,6 +511,7 @@ func (h *Host) session(ctx context.Context, s *link.Session, d Device, c *Config
 		}
 		h.mu.Unlock()
 	}()
+	var away, bye atomic.Bool
 	start := make(chan string, 1)
 	stun := c.stun()
 	bridges := link.Bridges{ICE: stun, Net: h.net}
@@ -515,7 +546,22 @@ func (h *Host) session(ctx context.Context, s *link.Session, d Device, c *Config
 			}
 			h.mu.Unlock()
 			s.Signal(signal{T: "join", ID: m.ID})
-		case "devices", "remove": // 丢了一台设备时，用另一台把它移除
+		case "lock": // 对方要求离开时锁屏
+			away.Store(m.On)
+		case "bye": // 自己点的断开，不是掉线
+			bye.Store(true)
+			s.Close(nil)
+		case "log":
+			if d.ViewOnly || h.Ask != nil {
+				return
+			}
+			rs := h.Store.Records()
+			l := []any{}
+			for _, x := range rs[max(0, len(rs)-100):] {
+				l = append(l, map[string]any{"at": x.At.UnixMilli(), "name": x.Name, "id": x.Device, "what": x.What})
+			}
+			s.Signal(map[string]any{"t": "log", "list": l})
+		case "devices", "remove", "rename": // 丢了一台设备时，用另一台把它移除
 			if d.ViewOnly || h.Ask != nil {
 				return
 			}
@@ -524,6 +570,16 @@ func (h *Host) session(ctx context.Context, s *link.Session, d Device, c *Config
 					h.Store.Log(d, "移除了设备："+m.Device)
 					log.Print(say.F("%s 移除了设备 %s", d.Name, m.Device))
 				}
+			}
+			if m.T == "rename" {
+				h.Store.Edit(func(c *Config) error {
+					for i := range c.Devices {
+						if n := strings.TrimSpace(m.Name); n != "" && c.Devices[i].ID() == m.Device {
+							c.Devices[i].Name = clean(n)
+						}
+					}
+					return nil
+				})
 			}
 			n, err := h.Store.Load()
 			if err != nil {
@@ -593,6 +649,8 @@ func (h *Host) session(ctx context.Context, s *link.Session, d Device, c *Config
 	if h.Ask == nil && !d.ViewOnly { // 睡着以后，对方可以请同一个网络里的另一台叫醒它
 		r["macs"], r["wake"] = power.Macs(), d.Bridge
 	}
+	mayLock := h.Ask == nil && !d.ViewOnly && h.CanLock()
+	r["lock"] = mayLock
 	if h.Ask == nil {
 		fresh := []any{}
 		h.Store.Edit(func(c *Config) error {
@@ -631,8 +689,24 @@ func (h *Host) session(ctx context.Context, s *link.Session, d Device, c *Config
 	log.Print(say.F("%s（%s）正在远程这台电脑：%s", d.Name, d.ID(), say.T(name)))
 	go h.Notify("HopHome", say.F("%s（%s）正在远程这台电脑：%s", d.Name, d.ID(), say.T(name)), false)
 	stop := power.Awake(what == "desktop") // 正在用的时候不要自己睡着
+	turn := 0
+	if what == "desktop" {
+		h.mu.Lock()
+		h.turn++
+		turn = h.turn
+		h.desk[turn] = string(d.Key)
+		h.mu.Unlock()
+	}
 	run()
 	stop()
+	if what == "desktop" {
+		h.mu.Lock()
+		delete(h.desk, turn)
+		h.mu.Unlock()
+		if mayLock && away.Load() {
+			go h.lock(d, turn, bye.Load())
+		}
+	}
 	h.Store.Log(d, "结束："+name)
 	log.Print(say.F("%s 的%s结束", d.Name, say.T(name)))
 	return nil

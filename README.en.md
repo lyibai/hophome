@@ -27,6 +27,8 @@ If a route drops, the session moves to another one and resends whatever was lost
 - **Asleep?** The list shows which computers are online. Another computer of yours on the same network can send a Wake-on-LAN signal (not yet tried on a real sleeping computer).
 - **Files**: upload, download, rename and delete, including whole folders. Transfers resume by themselves after a lost connection. Drop a file on the remote screen to send it to that computer's Downloads folder.
 - **Terminal** in the browser. It reconnects by itself, and running commands are not interrupted.
+- **Lock on leave**: the computer locks when you disconnect, or a minute after the connection is lost. Works on Windows installed as a system service and on Linux X11 desktops.
+- **Connection log, renaming, system shortcuts** (Alt+Tab, Win) in full screen with Chrome or Edge.
 - **One-time help**: someone helps you once, after you approve it on the spot. They only get the screen, and nothing is remembered afterwards.
 - **Lost a phone?** Remove it from another device and it is disconnected at once. Your other devices are told whenever a new one is paired.
 
