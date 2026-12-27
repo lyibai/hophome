@@ -11,7 +11,7 @@
 
 提交代码前请注意：
 
-- 运行 `gofmt`、`go vet ./...`、`go test -race ./...`、`node test/say.mjs`、`node test/roster.mjs` 和 `node test/e2e.mjs`。
+- 运行 `gofmt`、`go vet ./...`、`go test -race ./...`、`node test/say.mjs`、`node test/roster.mjs`、`node test/hop.mjs` 和 `node test/e2e.mjs`。
 - `internal/e2e`、`internal/link`、`internal/roster` 在网页里都有对应的一份：`web/e2e.js`、`web/session.js`、`web/roster.js`。改了一边，另一边也要改。
 - 给人看的话在代码里写中文，英文写进 `internal/say/en.go` 或 `web/en.js`。
 - 新依赖只用 MIT、BSD、ISC 或 Apache-2.0 许可，并更新 `THIRD_PARTY.md` 和 `THIRD_PARTY_LICENSES.txt`。

@@ -11,7 +11,7 @@ Issues and pull requests are welcome, especially:
 
 Before you send code:
 
-- Run `gofmt`, `go vet ./...`, `go test -race ./...`, `node test/say.mjs`, `node test/roster.mjs` and `node test/e2e.mjs`.
+- Run `gofmt`, `go vet ./...`, `go test -race ./...`, `node test/say.mjs`, `node test/roster.mjs`, `node test/hop.mjs` and `node test/e2e.mjs`.
 - `internal/e2e`, `internal/link` and `internal/roster` have browser counterparts in `web/e2e.js`, `web/session.js` and `web/roster.js`. Change both.
 - Source strings are Chinese; add the English in `internal/say/en.go` or `web/en.js`.
 - New dependencies must be MIT, BSD, ISC or Apache-2.0. Update `THIRD_PARTY.md` and `THIRD_PARTY_LICENSES.txt`.

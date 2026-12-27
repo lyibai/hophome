@@ -15,12 +15,14 @@ Remote control across regions is often slow because the picture takes a detour t
 | Direct | both networks allow it | yours |
 | Through another computer of yours | no direct route, but another computer is online | yours |
 | Through a relay | the others fail or are slower; several relays stay connected | the relay's |
+| Through two relays | one near you and one near the computer, used only when it is faster | the relays' |
 
 If a route drops, the session moves to another one and resends whatever was lost. There are no cross-region measurements yet, so no numbers are given here.
 
 ## What it does
 
 - **Remote desktop** with mouse, keyboard, touch, clipboard, sound and several screens.
+- **Lock screen**: on Windows, install it as a system service (`hophome install -system`, as administrator) to control the lock screen, sign-in screen and administrator prompts.
 - **Files**: upload, download, rename and delete.
 - **Terminal** in the browser.
 - **One-time help**: someone helps you once, after you approve it on the spot. They only get the screen, and nothing is remembered afterwards.

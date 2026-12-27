@@ -39,6 +39,9 @@ func (r *Relay) passed(q *http.Request) bool {
 	return time.Since(at).Abs() < 5*time.Minute && ed25519.Verify(b[:32], append([]byte(hopTag+q.Host+"|"), b[32:40]...), b[40:])
 }
 
+// straight 不跟着跳转走：名单里的中继不能把我们引到别处，比如服务器的内网
+var straight = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
 // via 替操作端去 next 那台中继找电脑
 func (r *Relay) via(q *http.Request, ws *websocket.Conn, next, id, ip string) {
 	u, err := url.Parse(next)
@@ -63,7 +66,7 @@ func (r *Relay) via(q *http.Request, ws *websocket.Conn, next, id, ip string) {
 	if r.Seed != nil {
 		h.Set(hopHead, pass(r.Seed, u.Host, time.Now()))
 	}
-	to, _, err := websocket.Dial(c, "ws"+strings.TrimPrefix(next, "http")+"/v1/to/"+url.PathEscape(id), &websocket.DialOptions{HTTPHeader: h, CompressionMode: websocket.CompressionDisabled})
+	to, _, err := websocket.Dial(c, "ws"+strings.TrimPrefix(next, "http")+"/v1/to/"+url.PathEscape(id), &websocket.DialOptions{HTTPClient: straight, HTTPHeader: h, CompressionMode: websocket.CompressionDisabled})
 	stop()
 	if err != nil {
 		ws.Close(4408, "no answer")

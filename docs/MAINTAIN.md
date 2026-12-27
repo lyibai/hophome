@@ -27,6 +27,18 @@ hophome list verify -pub 公钥 relays/list.json
 
 收到新的中继时，除了自动检查，还要看：提供者是不是同一个人用几个名字、服务器在哪个地区、当地是否允许。
 
+改到 `relays/` 的 PR 会自动检查，只查有变化的条目。要在自己的电脑上查，运行 `hophome list check -base 旧的文件 relays/entries.json`。
+
+### 移出一台中继
+
+从 `relays/entries.json` 删掉它，在 `relays/removed.json` 里加一条，再重新签名和发布：
+
+```json
+{"url": "https://relay.example.com", "date": "31/01/2027", "reason": "为什么移出", "back": "做到什么可以恢复"}
+```
+
+恢复时把这一条删掉。原因只写能核实的事实，因为这个文件是公开的。
+
 ## 发布
 
 1. 推送 `v1.2.3` 这样的标签。「编译发布版」会把各个系统的程序放进一个还没公开的发布页。
