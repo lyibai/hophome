@@ -161,6 +161,7 @@ func (d *desktop) captureLoop() {
 		pend       bool
 		keyAt      time.Time
 		fails      int
+		closed     bool
 	)
 	threads := clampi(runtime.NumCPU()-1, 1, 8)
 	if runtime.NumCPU() <= 2 {
@@ -196,6 +197,10 @@ func (d *desktop) captureLoop() {
 				d.json(map[string]any{"t": "stat", "q": q, "bw": int(bw * 8 / 1000), "enc": math.Round(encMs*10) / 10, "sp": speed, "reuse": reuse})
 			}
 			statAt = time.Now()
+			if s := shut(); s != closed { // 告诉对方为什么是黑的
+				closed = s
+				d.json(map[string]any{"t": "shut", "on": s})
+			}
 		}
 
 		if reopen || cap == nil {
@@ -239,7 +244,7 @@ func (d *desktop) captureLoop() {
 			d.mu.Unlock()
 			d.kinds = map[uint64]bool{}
 			host, _ := os.Hostname()
-			d.json(map[string]any{"t": "info", "w": c.W, "h": c.H, "codec": codecString(cur, c.W, c.H), "name": cur, "cap": c.Kind, "displays": platform.Displays(), "display": disp, "host": host, "os": runtime.GOOS, "ro": d.opts.ViewOnly})
+			d.json(map[string]any{"t": "info", "w": c.W, "h": c.H, "codec": codecString(cur, c.W, c.H), "name": cur, "cap": c.Kind, "displays": platform.Displays(), "display": disp, "host": host, "os": runtime.GOOS, "ro": d.opts.ViewOnly, "sas": d.opts.SAS && !d.opts.ViewOnly})
 		}
 		if !ok || time.Until(nextAt) > 80*time.Millisecond {
 			d.sleep(15 * time.Millisecond)

@@ -24,6 +24,14 @@ var (
 	pSetClip   = u32.NewProc("SetClipboardData")
 	pClipSeq   = u32.NewProc("GetClipboardSequenceNumber")
 	pRegFmt    = u32.NewProc("RegisterClipboardFormatW")
+	pOpenInput = u32.NewProc("OpenInputDesktop")
+	pCloseDesk = u32.NewProc("CloseDesktop")
+	pMakeWin   = u32.NewProc("CreateWindowExW")
+	pDropWin   = u32.NewProc("DestroyWindow")
+	pLoadIcon  = u32.NewProc("LoadIconW")
+	pPeek      = u32.NewProc("PeekMessageW")
+	pDispatch  = u32.NewProc("DispatchMessageW")
+	pTray      = windows.NewLazySystemDLL("shell32.dll").NewProc("Shell_NotifyIconW")
 	pSendMsg   = windows.NewLazySystemDLL("wtsapi32.dll").NewProc("WTSSendMessageW")
 )
 
@@ -141,10 +149,77 @@ func ptr(p uintptr) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(&p
 
 func useDesktopEnv() {}
 
-// Notify 在这台电脑上弹出提示，不等用户点掉
-func Notify(title, msg string) {
+// Notify 在这台电脑上弹出提示，不等用户点掉。urgent 是要人看到并处理的，用挡在中间的窗口；
+// 别的在屏幕角落里显示，不打断正在做的事
+func Notify(title, msg string, urgent bool) {
+	if !urgent && balloon(title, msg) {
+		return
+	}
 	t, _ := windows.UTF16FromString(title)
 	m, _ := windows.UTF16FromString(msg)
 	var resp uint32
 	pSendMsg.Call(0, uintptr(windows.WTSGetActiveConsoleSessionId()), uintptr(unsafe.Pointer(&t[0])), uintptr((len(t)-1)*2), uintptr(unsafe.Pointer(&m[0])), uintptr((len(m)-1)*2), 0x40, 10, uintptr(unsafe.Pointer(&resp)), 0)
+}
+
+// tray 对应 NOTIFYICONDATAW
+type tray struct {
+	size             uint32
+	win              uintptr
+	id, flags, msg   uint32
+	icon             uintptr
+	tip              [128]uint16
+	state, stateMask uint32
+	info             [256]uint16
+	ver              uint32
+	title            [64]uint16
+	infoFlags        uint32
+	guid             windows.GUID
+	big              uintptr
+}
+
+// balloon 右下角的通知，显示十秒。没有人登录、没有任务栏时不成功
+func balloon(title, msg string) bool {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	class, _ := windows.UTF16PtrFromString("STATIC")
+	const messageOnly = ^uintptr(2) // HWND_MESSAGE
+	win, _, _ := pMakeWin.Call(0, uintptr(unsafe.Pointer(class)), 0, 0, 0, 0, 0, 0, messageOnly, 0, 0, 0)
+	if win == 0 {
+		return false
+	}
+	defer pDropWin.Call(win)
+	icon, _, _ := pLoadIcon.Call(0, 32516) // 系统自带的「信息」图标
+	t := tray{win: win, id: 1, flags: 2 | 4 | 0x10, icon: icon, infoFlags: 1}
+	t.size = uint32(unsafe.Sizeof(t))
+	put := func(d []uint16, s string) { // 太长就截断，最后留一个 0
+		u, _ := windows.UTF16FromString(strings.ReplaceAll(s, "\x00", ""))
+		copy(d[:len(d)-1], u)
+	}
+	put(t.tip[:], title)
+	put(t.title[:], title)
+	put(t.info[:], msg)
+	if r, _, _ := pTray.Call(0, uintptr(unsafe.Pointer(&t))); r == 0 {
+		return false
+	}
+	defer pTray.Call(2, uintptr(unsafe.Pointer(&t)))
+	var m [64]byte // MSG
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		for {
+			if r, _, _ := pPeek.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0, 1); r == 0 {
+				break
+			}
+			pDispatch.Call(uintptr(unsafe.Pointer(&m)))
+		}
+	}
+	return true
+}
+
+// shut 正在锁屏、登录界面或管理员确认窗口，而这个进程没有资格看和操作
+func shut() bool {
+	h, _, _ := pOpenInput.Call(0, 0, 1) // DESKTOP_READOBJECTS
+	if h == 0 {
+		return true
+	}
+	pCloseDesk.Call(h)
+	return false
 }

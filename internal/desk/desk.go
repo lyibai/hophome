@@ -33,6 +33,7 @@ type Opts struct {
 	ViewOnly bool
 	NoClip   bool
 	NoSound  bool
+	SAS      bool // 能代按 Ctrl+Alt+Del：只有装成 Windows 系统服务时
 }
 
 // 画质档：运动时基准 q、静止后清晰化目标 q（0 最清晰，63 最省）
@@ -109,7 +110,7 @@ func Permit(ctx context.Context) error {
 	if !platform.Wayland() {
 		return nil
 	}
-	return platform.Permit(ctx, func(err error) { log.Print(say.Err(err)); Notify("HopHome", say.Err(err)) })
+	return platform.Permit(ctx, func(err error) { log.Print(say.Err(err)); Notify("HopHome", say.Err(err), true) })
 }
 
 // Run 跑一次远程桌面，通道断开或 ctx 结束时返回

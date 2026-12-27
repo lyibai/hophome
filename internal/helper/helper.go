@@ -23,7 +23,8 @@ import (
 
 // Job 要做的事
 type Job struct {
-	What string    `json:"what"` // desktop、files、shell
+	What string    `json:"what"`           // desktop、files、shell、notify
+	Text string    `json:"text,omitempty"` // notify 要显示的话
 	Desk desk.Opts `json:"desk"`
 }
 
@@ -126,6 +127,8 @@ func Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 		files.Run(ctx, c)
 	case "shell":
 		shell.Run(ctx, c)
+	case "notify":
+		desk.Notify("HopHome", j.Text, false)
 	}
 	return nil
 }
@@ -135,6 +138,19 @@ type Proc struct {
 	In   io.WriteCloser
 	Out  io.ReadCloser
 	Kill func()
+}
+
+// Tell 让帮手做一件不用来回说话的事，等它做完
+func Tell(p *Proc, j Job) error {
+	defer p.Out.Close()
+	defer p.Kill()
+	defer p.In.Close()
+	b, _ := json.Marshal(j)
+	if err := put(bufio.NewWriter(p.In), kData, b); err != nil {
+		return err
+	}
+	io.Copy(io.Discard, p.Out)
+	return nil
 }
 
 // Run 把会话 s 交给帮手。start 启动一个；stale 说这个该换了（换了人登录）。
@@ -246,6 +262,12 @@ func one(ctx context.Context, s desk.Conn, j Job, p *Proc, in chan []byte, said 
 			return err
 		}
 	}
+}
+
+// IsSAS 对方要按 Ctrl+Alt+Del
+func IsSAS(b []byte) bool {
+	var v struct{ T string }
+	return len(b) > 2 && len(b) < 64 && b[0] == wire.JSON && json.Unmarshal(b[1:], &v) == nil && v.T == "sas"
 }
 
 // memo 对方说过的设置，每种只记最后一次

@@ -70,7 +70,7 @@ func startHost(t *testing.T, url string) (*Store, *Config) {
 		t.Fatal(err)
 	}
 	h := New(st)
-	h.Notify = func(string, string) {}
+	h.Notify = func(string, string, bool) {}
 	h.Desktop = func(ctx context.Context, c desk.Conn, o desk.Opts) {
 		for {
 			b, err := c.Recv(ctx)

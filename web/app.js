@@ -119,7 +119,7 @@ async function connect(p) {
 /* 不等电脑先介绍自己就要画面，少等一个来回，离得远时能感觉到。画面可能先到，先存着 */
 function begin(s) { s.held = []; s.onmessage = b => s.held.push(b); s.signal({ t: 'desktop' }); hello(s); }
 function desk(s, r, p) {
-  info = {}; shapes = {}; shape = null; S = s; R = r; $('home').hidden = true; $('view').hidden = false; s.onmessage = onmsg; s.addEventListener('paths', lines); $('dfiles').hidden = !R.files; $('dterm').hidden = !R.shell; $('snd').hidden = !!p.temp;
+  info = {}; shut = false; shapes = {}; shape = null; S = s; R = r; $('home').hidden = true; $('view').hidden = false; s.onmessage = onmsg; s.addEventListener('paths', lines); $('dfiles').hidden = !R.files; $('dterm').hidden = !R.shell; $('snd').hidden = !!p.temp;
   s.addEventListener('close', e => { if (S !== s) return; S = null; helpers.forEach(h => h.close()); helpers = []; if (bye) return; if (e.detail === 'tampered') return state(tr('已断开：收到的数据被改动过'), tr('可能有人在线路上动手脚。请换一台中继，或换个网络再试。'), [home]); if (p.temp) return state(tr('协助已经结束'), '', [home]); again(tr('连接断开了')); });
   state(tr('正在打开 {0} 的画面…', p.name)); if (s.held) s.held.splice(0).forEach(onmsg); else { s.signal({ t: 'desktop' }); hello(); } if (snd.on) send({ t: 'sound', on: true });
   setTimeout(() => { if (!p.temp && S === s && ![...s.paths.values()].some(x => x.kind === 'direct')) viaOwn(true); }, 8000);
@@ -147,22 +147,23 @@ $('q').onclick = () => panel('q', () => $('panel').replaceChildren(el('p', { tex
 $('dfiles').onclick = () => sheet(now, 'files'); $('dterm').onclick = () => sheet(now, 'shell');
 const snd = new Sound(); snd.on = false; snd.onblocked = () => { if (!snd.told) { snd.told = 1; toast(tr('点一下画面就有声音')); } };
 async function sound(on) { snd.on = on; $('snd').setAttribute('aria-pressed', on); if (!on) { snd.stop(); return send({ t: 'sound', on }); } snd.told = 0; snd.start(); if (!('AudioDecoder' in window) && !await Sound.soft()) { toast(tr('这个浏览器放不了声音')); return sound(false); } send({ t: 'sound', on }); }
-$('snd').onclick = () => sound(!snd.on); $('disp').onclick = () => { const n = info.displays.length, i = info.display + 1 >= n ? 0 : info.display + 1; send({ t: 'display', i }); };
+$('sas').onclick = () => send({ t: 'sas' }); $('snd').onclick = () => sound(!snd.on); $('disp').onclick = () => { const n = info.displays.length, i = info.display + 1 >= n ? 0 : info.display + 1; send({ t: 'display', i }); };
 
 async function hello(s = S) {
   let L = (await Screen.codecs()).filter(c => !bad.includes(c)); if (!Screen.hw && L[0] === 'av1-420' && ((tier !== 'saver' && L.includes('vp9-444')) || !await scr.prep())) L = L.slice(1);
   send({ t: 'hello', codecs: L, soft: !Screen.hw && L[0] === 'av1-420', tier, fps: 30 }, s);
 }
-let kf = 0; const askKey = () => { if (Date.now() - kf > 600) { kf = Date.now(); send({ t: 'kf' }); } };
+let shut = false; let kf = 0; const askKey = () => { if (Date.now() - kf > 600) { kf = Date.now(); send({ t: 'kf' }); } };
 function onmsg(b) {
   if (b[0] === 1) { if (scr.video(b) === false) askKey(); return; } if (b[0] === 3) return snd.feed(b); if (b[0] !== 2) return;
   const m = JSON.parse(dec.decode(b.subarray(1)));
   switch (m.t) {
-    case 'info': info = m; scr.info(m); tries = 0; state(); $('disp').hidden = !(m.displays?.length > 1); Z = { s: 1, x: 0, y: 0 }; place(); break;
+    case 'info': info = m; scr.info(m); tries = 0; if (!shut) state(); $('disp').hidden = !(m.displays?.length > 1); $('sas').hidden = !m.sas || !can(); Z = { s: 1, x: 0, y: 0 }; place(); break;
     case 'cursor': if (m.png) shapes[m.id] = m; shape = shapes[m.id] || shape; pointer(); break;
     case 'cur': rpos = m; pointer(); break;
     case 'clip': last = m.s; navigator.clipboard?.writeText(m.s).then(() => toast(tr('已复制到这台设备')), () => { pend = m.s; }); break;
     case 'cimg': { const i = new Blob([unb64(m.png.replace(/=+$/, ''))], { type: 'image/png' }); if (window.ClipboardItem) navigator.clipboard?.write([new ClipboardItem({ 'image/png': i })]).then(() => toast(tr('图片已复制到这台设备')), () => { }); break; }
+    case 'shut': shut = m.on; if (shut) state(tr('电脑锁屏了，或正在等管理员确认'), tr('这时画面和键鼠都用不了，要有人在电脑前处理。想以后锁屏时也能连，请在那台电脑上用管理员身份运行：hophome install -system'), [home]); else state(); break;
     case 'err': state(tr('暂时取不到画面'), line(m.m)); break;
     case 'nosound': toast(tr('没有声音：{0}', line(m.m))); sound(false); break;
   }

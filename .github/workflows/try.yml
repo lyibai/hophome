@@ -72,9 +72,6 @@ jobs:
           sleep 1; node test/smoke.mjs "dist/${{ matrix.file }}" shots
         if: always()
         env: { BROWSER: '${{ matrix.browser }}', INSTALL: '1' }
-      - if: always() && runner.os == 'Windows' && matrix.browser == 'chromium'
-        name: 装成系统服务
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node test/system.mjs "dist/${{ matrix.file }}" shots-system
       - name: 查不到公网地址时也能直连
         if: always() && matrix.browser == 'chromium'
         run: |
@@ -82,6 +79,9 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then Xvfb :75 -screen 0 1280x800x24 -ac >/dev/null 2>&1 & sleep 2; xterm -bg blue & sleep 1; fi
           ok=0; me=$(node -p "Object.values(os.networkInterfaces()).flat().find(a => a.family === 'IPv4' && !a.internal).address"); for s in stun:192.0.2.1:3478 "stun:$me:9999"; do # 一个没有回应，一个直接拒绝
             STUN=$s ONLY=direct BROWSER=chromium node test/smoke.mjs "dist/${{ matrix.file }}" || ok=1; done; exit $ok
+      - if: always() && runner.os == 'Windows' && matrix.browser == 'chromium'
+        name: 装成系统服务（会锁屏，放在最后）
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node test/system.mjs "dist/${{ matrix.file }}" shots-system
       - if: always() && runner.os == 'Linux' && matrix.browser == 'firefox'
         name: GNOME 的 Wayland 桌面
         run: |

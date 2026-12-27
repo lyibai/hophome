@@ -36,7 +36,9 @@ func script(src string, args ...string) (string, error) {
 	return string(b), err
 }
 
-// Notify 在这台电脑上弹出提示
-func Notify(title, msg string) {
+// Notify 在这台电脑上弹出提示。urgent 是要人看到并处理的
+func Notify(title, msg string, _ bool) {
 	script("on run a\ndisplay notification (item 2 of a) with title (item 1 of a)\nend run", title, msg)
 }
+
+func shut() bool { return false }

@@ -619,7 +619,7 @@ func assist(ctx context.Context, fs *flag.FlagSet, args []string, st *host.Store
 	begun := make(chan struct{})
 	h.Ask = func(name string) bool {
 		close(begun) // 口令只能用一次，所以只会问一次
-		go h.Notify("HopHome", say.F("「%s」想帮你操作这台电脑，请回到 HopHome 的窗口确认", name))
+		go h.Notify("HopHome", say.F("「%s」想帮你操作这台电脑，请回到 HopHome 的窗口确认", name), true)
 		ok := strings.EqualFold(ask(say.F("\n「%s」想看到并操作这台电脑。确定是你认识的人吗？同意请输入 y：", name)), "y")
 		if !ok {
 			stop(errors.New("没有同意，已经结束"))

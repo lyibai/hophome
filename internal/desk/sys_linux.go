@@ -101,5 +101,13 @@ func watchClipboard() (func() bool, func()) {
 	}, stop
 }
 
-// Notify 在这台电脑上弹出提示
-func Notify(title, msg string) { exec.Command("notify-send", "-u", "critical", title, msg).Run() }
+// Notify 在这台电脑上弹出提示。urgent 是要人看到并处理的，会一直留在屏幕上
+func Notify(title, msg string, urgent bool) {
+	u := "normal"
+	if urgent {
+		u = "critical"
+	}
+	exec.Command("notify-send", "-u", u, title, msg).Run()
+}
+
+func shut() bool { return false }

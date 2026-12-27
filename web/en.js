@@ -174,4 +174,6 @@ export const en = {
   "没有包含：{0}": "Not included: {0}",
   "复制链接": "Copy link",
   "经两台中继": "Via two relays",
+  "电脑锁屏了，或正在等管理员确认": "The computer is locked or waiting for an administrator",
+  "这时画面和键鼠都用不了，要有人在电脑前处理。想以后锁屏时也能连，请在那台电脑上用管理员身份运行：hophome install -system": "The screen, mouse and keyboard do not work right now; someone has to deal with it at the computer. To connect while it is locked in future, run this there as administrator: hophome install -system",
 };

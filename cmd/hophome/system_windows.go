@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -242,6 +243,9 @@ func (v *service) Execute(_ []string, r <-chan svc.ChangeRequest, s chan<- svc.S
 		h := host.New(st)
 		h.Desktop = func(c context.Context, n desk.Conn, o desk.Opts) {
 			at := uint32(0)
+			if o.SAS = !o.ViewOnly && pSAS.Find() == nil; o.SAS {
+				n = sasConn{n}
+			}
 			v.do(c, n, helper.Job{What: "desktop", Desk: o}, func() (*helper.Proc, error) { at = activeSession(); return v.spawn(at, true) }, func() bool { return activeSession() != at })
 		}
 		as := func(what string) func(context.Context, desk.Conn) {
@@ -250,6 +254,13 @@ func (v *service) Execute(_ []string, r <-chan svc.ChangeRequest, s chan<- svc.S
 			}
 		}
 		h.Files, h.Shell = as("files"), as("shell")
+		h.Notify = func(title, msg string, urgent bool) {
+			if urgent {
+				desk.Notify(title, msg, true)
+			} else if p, err := v.spawn(activeSession(), false); err == nil { // 没有人登录就不用提示了，连接记录里有
+				helper.Tell(p, helper.Job{What: "notify", Text: msg})
+			}
+		}
 		done <- h.Run(ctx)
 	}()
 	s <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
@@ -395,6 +406,62 @@ func (v *service) spawn(sess uint32, system bool) (*helper.Proc, error) {
 		}
 		windows.CloseHandle(pi.Process)
 	}}, nil
+}
+
+/* ---- Ctrl+Alt+Del ----
+   有的锁屏必须先按它才能输入密码。Windows 只听系统服务的，还要策略允许；策略没开时，只在按的那一下打开 */
+
+var (
+	pSAS  = windows.NewLazySystemDLL("sas.dll").NewProc("SendSAS")
+	sasMu sync.Mutex
+)
+
+// sasConn 截下对方说的「按 Ctrl+Alt+Del」，由服务自己来按
+type sasConn struct{ desk.Conn }
+
+func (c sasConn) Recv(ctx context.Context) ([]byte, error) {
+	for {
+		b, err := c.Conn.Recv(ctx)
+		if err != nil || !helper.IsSAS(b) {
+			return b, err
+		}
+		if sasMu.TryLock() { // 连着按只算一次
+			go func() { defer sasMu.Unlock(); sendSAS() }()
+		}
+	}
+}
+
+func (c sasConn) RTT() time.Duration {
+	if l, ok := c.Conn.(desk.Line); ok {
+		return l.RTT()
+	}
+	return 0
+}
+
+func sendSAS() {
+	const name = "SoftwareSASGeneration" // 1 只许服务，2 只许辅助工具，3 都许
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	defer k.Close()
+	old, _, err := k.GetIntegerValue(name)
+	if old&1 == 0 {
+		if e := k.SetDWordValue(name, uint32(old)|1); e != nil {
+			log.Print(e)
+			return
+		}
+		defer func() {
+			if err != nil {
+				k.DeleteValue(name)
+			} else {
+				k.SetDWordValue(name, uint32(old))
+			}
+		}()
+	}
+	pSAS.Call(0)
+	time.Sleep(time.Second) // 等系统读完策略再改回去
 }
 
 func runHelper(ctx context.Context) error {

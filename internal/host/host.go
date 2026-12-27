@@ -46,7 +46,7 @@ type Host struct {
 	Desktop func(context.Context, desk.Conn, desk.Opts) // 测试时可以换掉；装成 Windows 系统服务时，这三样交给别的进程
 	Files   func(context.Context, desk.Conn)
 	Shell   func(context.Context, desk.Conn)
-	Notify  func(title, msg string)
+	Notify  func(title, msg string, urgent bool)
 	Ask     func(name string) bool // 临时协助：每次都要当面同意。不为空时，配对过的设备不会被记住
 
 	net     *link.Net
@@ -440,7 +440,7 @@ func (h *Host) pair(key, psk []byte, name string) (*Device, error) {
 	}
 	h.mu.Unlock()
 	log.Print(say.F("新设备已配对：%s（%s）", d.Name, d.ID()))
-	h.Notify("HopHome", say.F("新设备已配对：%s。如果不是你操作的，请马上移除它。", d.Name))
+	h.Notify("HopHome", say.F("新设备已配对：%s。如果不是你操作的，请马上移除它。", d.Name), true)
 	return &d, nil
 }
 
@@ -608,7 +608,7 @@ func (h *Host) session(ctx context.Context, s *link.Session, d Device, c *Config
 	}
 	h.Store.Log(d, "开始："+name)
 	log.Print(say.F("%s（%s）正在远程这台电脑：%s", d.Name, d.ID(), say.T(name)))
-	go h.Notify("HopHome", say.F("%s（%s）正在远程这台电脑：%s", d.Name, d.ID(), say.T(name)))
+	go h.Notify("HopHome", say.F("%s（%s）正在远程这台电脑：%s", d.Name, d.ID(), say.T(name)), false)
 	run()
 	h.Store.Log(d, "结束："+name)
 	log.Print(say.F("%s 的%s结束", d.Name, say.T(name)))

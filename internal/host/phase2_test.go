@@ -268,7 +268,7 @@ func TestTemporaryHelp(t *testing.T) { // 临时协助：要当面同意，不�
 	st.Init("朋友的电脑")
 	st.Edit(func(c *Config) error { c.Relays = []string{url}; return nil })
 	h := New(st)
-	h.Notify = func(string, string) {}
+	h.Notify = func(string, string, bool) {}
 	h.Desktop = func(ctx context.Context, c desk.Conn, _ desk.Opts) { c.Send([]byte("看到了")); <-ctx.Done() }
 	yes := false
 	h.Ask = func(n string) bool { return yes && n == "我的手机" }
