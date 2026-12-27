@@ -294,7 +294,11 @@ func (s *service) finish(id uint32) error {
 		}
 	}
 	if err == nil {
-		os.Chmod(u.part, 0o644)
+		mode := os.FileMode(0o644)
+		if st, e := os.Stat(u.to); e == nil { // 覆盖时保留原来的权限，只给自己看的文件不能变成谁都能看
+			mode = st.Mode().Perm()
+		}
+		os.Chmod(u.part, mode)
 		err = os.Rename(u.part, u.to)
 	}
 	if err != nil {

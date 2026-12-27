@@ -68,10 +68,11 @@ func main() {
 	} else {
 		d = filepath.Join(d, "hophome")
 	}
-	if s := systemDir(); s != "" { // 装成了 Windows 系统服务
+	s := systemDir()
+	if s != "" { // 装成了 Windows 系统服务
 		d = s
 	}
-	st := &host.Store{Dir: d}
+	st := &host.Store{Dir: d, Sealed: s != ""}
 	desk.Keep(d)
 	code := 0
 	desk.Main(func() {
@@ -224,7 +225,7 @@ func run(cmd string, args []string, st *host.Store) error {
 			if err := installSystem(ctx, st, *from); err != nil {
 				return err
 			}
-			n := &host.Store{Dir: systemDir()}
+			n := &host.Store{Dir: systemDir(), Sealed: true}
 			c, err := n.Load()
 			if err != nil {
 				return err
@@ -256,6 +257,9 @@ func run(cmd string, args []string, st *host.Store) error {
 			return err
 		}
 		fmt.Println(say.F("已装好并开始运行，以后登录这台电脑就会自动运行。\n程序在：%s", p))
+		if runtime.GOOS == "windows" {
+			fmt.Println(say.T("锁屏和管理员确认窗口暂时操作不了。需要的话，用管理员身份运行：hophome install -system"))
+		}
 		if len(c.Devices) == 0 {
 			return invite(ctx, st, false)
 		}

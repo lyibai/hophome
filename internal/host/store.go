@@ -124,8 +124,9 @@ func (c *Config) Find(key []byte) *Device {
 
 // Store 存在本机的一个文件里，只有当前用户能读。命令行和后台程序都会改它，所以每次改都加锁、重新读
 type Store struct {
-	Dir string
-	mu  sync.Mutex
+	Dir    string
+	Sealed bool // 目录的权限已经设好，新文件照着继承；几个身份共用时不能改成只给其中一个
+	mu     sync.Mutex
 }
 
 func (s *Store) file() string { return filepath.Join(s.Dir, "hophome.json") }
@@ -168,7 +169,9 @@ func (s *Store) save(c *Config) error {
 	if err := os.WriteFile(t, b, 0o600); err != nil {
 		return err
 	}
-	protect(t)
+	if !s.Sealed {
+		protect(t)
+	}
 	return os.Rename(t, s.file())
 }
 

@@ -227,7 +227,7 @@ func runService() error {
 
 func (v *service) Execute(_ []string, r <-chan svc.ChangeRequest, s chan<- svc.Status) (bool, uint32) {
 	s <- svc.Status{State: svc.StartPending}
-	st := &host.Store{Dir: systemDir()}
+	st := &host.Store{Dir: systemDir(), Sealed: true}
 	background(st)
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
