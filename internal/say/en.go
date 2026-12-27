@@ -272,5 +272,6 @@ var en = map[string]string{
 	"已经装成系统服务了。想换回普通方式，请先运行：hophome uninstall":               "Already installed as a system service. To go back to the normal way, first run: hophome uninstall",
 	"从别处远程这台电脑": "Reach this computer from elsewhere",
 	"锁屏和管理员确认窗口暂时操作不了。需要的话，用管理员身份运行：hophome install -system": "The lock screen and administrator prompts can't be controlled yet. If you need them, run this as administrator: hophome install -system",
-	"请这台电脑叫醒另一台": "asked this computer to wake another one",
+	"请这台电脑叫醒另一台":     "asked this computer to wake another one",
+	"这个文件已经变了，请重新下载": "This file has changed. Please download it again",
 }

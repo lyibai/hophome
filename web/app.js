@@ -3,7 +3,7 @@ import { dial, direct, more, hop, own, signalOf, CONNECT, PAIR } from './session
 import { find, near } from './roster.js';
 import { tr, line, page, zh, setLang } from './say.js';
 import { Sound } from './sound.js';
-import { Files } from './files.js';
+import { Files, dropped } from './files.js';
 import { term } from './term.js';
 import { draw } from './qr.js';
 import { Keys } from './keys.js';
@@ -72,15 +72,26 @@ async function manage(p) {
 
 /* 文件和终端各用一个单独的会话，不和画面抢线路 */
 let sh = null;
-async function sheet(p, what) {
+async function sheet(p, what, drop) {
   closeSheet(); const mine = sh = {}; $('sheet').hidden = false; $('stitle').textContent = `${tr(what === 'files' ? '文件' : '终端')} · ${p.name}`; $('sbody').className = what; $('sbody').replaceChildren(el('p', { className: 'fnote', textContent: tr('正在连接 {0}…', p.name) }));
-  const fail = m => { if (sh === mine) $('sbody').replaceChildren(el('p', { className: 'fnote bad', textContent: line(m) }), btn(tr('重试'), () => sheet(p, what), 1)); };
-  try {
-    const { s, R } = await reach(p); if (sh !== mine) return s.close(); mine.s = s; if (!R[what]) { s.close(); return fail('这台电脑没有允许这台设备使用这个功能'); }
-    s.addEventListener('close', () => fail('连接断开了')); s.addEventListener('paths', () => { if (sh === mine && s.cur) $('sline').textContent = LINE[s.cur.kind]; }); s.signal({ t: what }); mine.ui = what === 'files' ? new Files($('sbody'), s) : await term($('sbody'), s, touch);
-  } catch (e) { fail(e.message); }
+  const fail = m => { if (sh !== mine) return; sh.ui?.give?.(new Error(m)); mine.ui = null; $('sline').textContent = ''; $('sbody').replaceChildren(el('p', { className: 'fnote bad', textContent: line(m) }), btn(tr('重试'), () => sheet(p, what), 1)); };
+  const link = async () => {
+    const { s, R } = await reach(p); if (sh !== mine) { s.close(); return null; } mine.s = s; if (!R[what]) { s.close(); throw Object.assign(new Error('这台电脑没有允许这台设备使用这个功能'), { final: true }); }
+    s.addEventListener('close', e => lost(e.detail)); s.addEventListener('paths', () => { if (sh === mine && s.cur) $('sline').textContent = LINE[s.cur.kind]; }); s.signal({ t: what }); return s;
+  };
+  /* 断线了就自己接上，最多试五分钟；对方不认这台设备了，或线路被动过手脚，就不再试 */
+  const lost = async why => {
+    if (sh !== mine || mine.ui?.over) return; if (!mine.ui || why === 'tampered') return fail(why === 'tampered' ? '已断开：收到的数据被改动过' : '连接断开了'); mine.ui.lost(); let e, no = 0;
+    for (let n = 0, end = Date.now() + 3e5; Date.now() < end; n++) {
+      $('sline').textContent = tr('正在重连…'); await new Promise(r => { const t = setTimeout(r, Math.min(1000 * 2 ** n, 10000)); mine.kick = () => { clearTimeout(t); r(); }; }); if (sh !== mine) return;
+      try { const s = await link(); if (s && !s.dead) { $('sline').textContent = LINE[s.cur?.kind] || ''; mine.ui.resume(s); } return; } catch (x) { e = x; if (x.final || (x.code === 1 && ++no > 1)) break; /* 没回应可能只是网络差，再确认一次 */ } if (sh !== mine) return;
+    }
+    fail(e?.message || '连接断开了');
+  };
+  try { const s = await link(); if (!s) return; const ui = what === 'files' ? new Files($('sbody'), s) : await term($('sbody'), s, touch); if (sh !== mine) return ui.dispose?.(); mine.ui = ui; if (s.dead) return lost(); if (drop) ui.drop(await drop); } catch (e) { fail(e.message); }
 }
-function closeSheet() { const x = sh; sh = null; $('sheet').hidden = true; $('sbody').replaceChildren(); $('sline').textContent = ''; x?.ui?.dispose?.(); x?.s?.close(); }
+function closeSheet() { const x = sh; sh = null; $('sheet').hidden = true; $('sbody').replaceChildren(); $('sline').textContent = ''; x?.kick?.(); x?.ui?.give?.(new Error('已取消')); x?.ui?.bye?.(); x?.ui?.dispose?.(); if (x?.s) setTimeout(() => x.s.close(), x.ui?.bye ? 300 : 0); /* 等最后一句发出去 */ }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) sh?.kick?.(); });
 $('sclose').onclick = () => sh?.ui?.busy ? dlg(tr('还有文件没传完'), (box, row, end) => { box.append(el('p', { textContent: tr('现在关掉会中断它们。') })); row.append(btn(tr('继续传'), end, 1), btn(tr('关掉'), () => { end(); closeSheet(); })); }) : closeSheet();
 
 const parse = l => JSON.parse(dec.decode(unb64(new URL(l).hash.slice(1).replace(/^p=/, '')))), good = p => { if (p.v !== 1 || unb64(p.k).length !== 32 || unb64(p.s).length !== 32 || !p.r.length) throw 0; return p; };
@@ -233,7 +244,7 @@ addEventListener('keydown', e => {
   e.preventDefault(); send({ t: 'key', c: code(e.code), d: true });
 }, true);
 addEventListener('keyup', e => { if (!can() || away() || !e.code || (touch && e.target === ime && e.key.length === 1)) return; send({ t: 'key', c: code(e.code), d: false }); }, true);
-addEventListener('paste', e => { if (!can() || $('view').hidden || away()) return; e.preventDefault(); const s = e.clipboardData.getData('text/plain'); if (s && s !== last) { last = s; send({ t: 'clip', s }); } setTimeout(() => { send({ t: 'key', c: 'KeyV', d: true }); send({ t: 'key', c: 'KeyV', d: false }); }, s ? 120 : 0); });
+addEventListener('paste', e => { if (!can() || $('view').hidden || away()) return; e.preventDefault(); const s = e.clipboardData.getData('text/plain'); if (!s && e.clipboardData.files?.length) return give(e.clipboardData); /* 从办公软件复制的文字会带一张图，那种仍然当文字 */ if (s && s !== last) { last = s; send({ t: 'clip', s }); } setTimeout(() => { send({ t: 'key', c: 'KeyV', d: true }); send({ t: 'key', c: 'KeyV', d: false }); }, s ? 120 : 0); });
 addEventListener('blur', () => can() && send({ t: 'up' }));
 /* 输入框里一直垫着一个看不见的字：有的手机键盘不报退格键，只能从它被删掉看出来 */
 const PAD = '\u200b', keys = new Keys($('keys'), (c, d) => can() && send({ t: 'key', c, d }), pasteHere);
@@ -257,6 +268,9 @@ function gestures() {
 $('gest').onclick = gestures;
 let vc = null; const T = new Map(); let g = null, tapAt = 0;
 const press = (b, d) => send({ t: 'mb', b, d, x: Math.round(vc.x), y: Math.round(vc.y) }), tap = b => keys.with(() => { press(b, true); press(b, false); }), here = e => { vc = at(e.x, e.y); pointer(); }, two = () => { const [a, b] = [...T.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) }; };
+/* 把文件拖到画面上，或在这里粘贴文件，就传到那台电脑的「下载」 */
+const give = t => { if (!S || !R.files) return toast(tr('没有允许这台设备传文件')); if (sh?.ui?.busy) return toast(tr('还有文件没传完')); sheet(now, 'files', dropped(t)); };
+$('view').addEventListener('dragover', e => e.preventDefault()); $('view').addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.types.includes('Files')) give(e.dataTransfer); });
 $('stage').addEventListener('pointerdown', e => {
   if (e.pointerType !== 'touch') return; e.preventDefault(); $('panel').hidden = true; if (!info.w) return; vc ||= { x: rpos.x || info.w / 2, y: rpos.y || info.h / 2 }; T.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (T.size === 1) {
@@ -293,4 +307,4 @@ const fromHash = () => { if (location.hash.startsWith('#p=')) { const l = locati
   try { if (!window.isSecureContext) throw new Error(tr('请用 https:// 打开')); me = await get('me'); if (!me) { me = await newKey(); await put('me', me); } pcs = await get('pcs') || []; } catch (e) { return state(tr('这个浏览器用不了'), /X25519|Algorithm|Unrecognized/i.test(e.message + e.name) || e.name === 'NotSupportedError' ? tr('它不支持需要的加密方式，请更新到最新版。') : e.message, []); }
   list(); look(); fromHash(); addEventListener('hashchange', fromHash);
 })();
-window.hop = { get s() { return S; }, get info() { return info; }, get pcs() { return pcs; }, get helpers() { return helpers; }, get view() { return !!R.view; }, get snd() { return snd; } }; /* 调试和测试用，拿不到私钥 */
+window.hop = { get s() { return S; }, get info() { return info; }, get pcs() { return pcs; }, get sheet() { return sh; }, get helpers() { return helpers; }, get view() { return !!R.view; }, get snd() { return snd; } }; /* 调试和测试用，拿不到私钥 */
