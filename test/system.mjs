@@ -40,6 +40,6 @@ finally {
   if (failed) { try { console.log('--- 服务的记录\n' + readFileSync(join(home, 'data', 'hophome.log'), 'utf8').replace(/#p=\S+/g, '#p=…')); } catch (e) { console.log(e.message); } console.log(ps("Get-WinEvent -LogName System -MaxEvents 30 | ? { $_.Message -match 'HopHome' } | % { $_.Message }")); }
   await item('移除干净', async () => { run(exe, 'uninstall', '-purge'); assert(!existsSync(join(home, 'data'))); assert(!ps('Get-Service HopHome -ErrorAction SilentlyContinue')); });
   if (page) await item('普通方式遇到锁屏会说明原因', async () => { run(bin, 'setup', '-relay', URL_, '-stun', '', '-name', '普通方式'); const h = start(bin, ['run']), l = await until('配对链接', () => h.log.match(/http\S+#p=\S+/)?.[0]); await page.goto('about:blank'); await page.goto(l); await page.getByRole('button', { name: '稍后' }).click(); await page.locator('.pc').filter({ hasText: '普通方式' }).getByRole('button', { name: '连接' }).click({ timeout: 20000 }); await page.getByText('电脑锁屏了').waitFor({ timeout: 40000 }); });
-  await browser?.close(); for (const k of kids) k.kill(); rmSync(dir, { recursive: true, force: true });
+  await browser?.close(); for (const k of kids) k.kill(); rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
 }
 process.exit(failed ? 1 : 0);
