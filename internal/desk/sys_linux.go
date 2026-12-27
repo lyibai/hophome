@@ -1,0 +1,82 @@
+package desk
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/lyibai/hophome/internal/platform"
+)
+
+func xclip(in string, args ...string) (string, bool) {
+	p, err := exec.LookPath("xclip")
+	if err != nil || os.Getenv("DISPLAY") == "" {
+		return "", false
+	}
+	ctx, c := context.WithTimeout(context.Background(), time.Second)
+	defer c()
+	x := exec.CommandContext(ctx, p, args...)
+	if in != "" {
+		x.Stdin = strings.NewReader(in)
+		return "", x.Run() == nil
+	}
+	b, err := x.Output()
+	return string(b), err == nil
+}
+
+func getClipboard() string { s, _ := xclip("", "-o", "-selection", "clipboard"); return s }
+
+func setClipboard(s string) { xclip(s, "-i", "-selection", "clipboard") }
+
+func getClipboardImage() []byte {
+	s, _ := xclip("", "-o", "-selection", "clipboard", "-t", "image/png")
+	return []byte(s)
+}
+
+// useDesktopEnv 以 root 服务运行时，从已登录图形会话的进程环境里取得 DISPLAY 与授权文件
+func useDesktopEnv() {
+	if os.Getuid() != 0 {
+		return
+	}
+	if d := os.Getenv("DISPLAY"); d != "" && os.Getenv("HOP_KEEP_DISPLAY") != "" {
+		return
+	}
+	es, _ := os.ReadDir("/proc")
+	for _, e := range es {
+		if n := e.Name(); n[0] < '0' || n[0] > '9' {
+			continue
+		}
+		b, err := os.ReadFile("/proc/" + e.Name() + "/environ")
+		if err != nil {
+			continue
+		}
+		var disp, xa, home string
+		for _, kv := range strings.Split(string(b), "\x00") {
+			if v, ok := strings.CutPrefix(kv, "DISPLAY="); ok {
+				disp = v
+			} else if v, ok := strings.CutPrefix(kv, "XAUTHORITY="); ok {
+				xa = v
+			} else if v, ok := strings.CutPrefix(kv, "HOME="); ok {
+				home = v
+			}
+		}
+		if disp == "" || strings.Contains(disp, "localhost") {
+			continue
+		}
+		if xa == "" && home != "" {
+			xa = home + "/.Xauthority"
+		}
+		if _, err := os.Stat(xa); err == nil {
+			os.Setenv("XAUTHORITY", xa)
+		}
+		os.Setenv("DISPLAY", disp)
+		return
+	}
+}
+
+func watchClipboard() (func() bool, func()) { return platform.WatchClipboard() }
+
+// Notify 在这台电脑上弹出提示
+func Notify(title, msg string) { exec.Command("notify-send", "-u", "critical", title, msg).Run() }

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover"><title>一跳到家</title>
+<meta name="theme-color" content="#101828"><link rel="icon" href="icon.svg" type="image/svg+xml"><link rel="manifest" href="app.webmanifest"><link rel="stylesheet" href="app.css"></head>
+<body>
+<main id="home">
+  <header><img src="icon.svg" alt="" width="44" height="44"><div><h1>一跳到家</h1><p>人在外地，电脑一跳就到。</p></div></header>
+  <section id="list" aria-label="我的电脑"></section>
+  <section id="empty" hidden><h2>还没有配对电脑</h2><p>在要远程的电脑上运行 <code>hophome run</code>，用手机扫它显示的二维码；也可以把配对链接粘贴到这里。</p></section>
+  <form id="add"><label for="link">配对链接</label><div class="row"><input id="link" autocomplete="off" spellcheck="false" placeholder="https://…/#p=…"><button>配对</button></div></form>
+  <p class="note">画面、键鼠和剪贴板都在两台设备之间加密，中继看不到。这台设备的密钥只存在这个浏览器里，清除网站数据后要重新配对。</p>
+</main>
+<div id="view" hidden>
+  <div id="stage"><canvas id="cv" aria-label="远程电脑的画面"></canvas><img id="rc" alt="" hidden></div>
+  <nav id="bar"><button id="line" aria-expanded="false">线路</button><button id="kbd" hidden>键盘</button><button id="q">画质</button><button id="disp" hidden>换屏幕</button><button id="fs">全屏</button><button id="bye">断开</button></nav>
+  <div id="panel" hidden></div>
+  <textarea id="ime" aria-label="键盘输入" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+</div>
+<div id="state" role="status" hidden><div class="card"><div class="spin"></div><b id="st1"></b><p id="st2"></p><div class="row" id="st3"></div></div></div>
+<div id="toast" role="status" hidden></div>
+<script src="player.js"></script><script type="module" src="app.js"></script></body></html>
