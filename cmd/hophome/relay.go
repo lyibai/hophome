@@ -201,7 +201,8 @@ func relayCmd(ctx context.Context, fs *flag.FlagSet, args []string) error {
 			}
 		}
 	}()
-	friends(ctx, r, dir, *list)
+	r.Seed = s.key()
+	friends(ctx, r, dir, *list, on)
 	m := http.NewServeMux()
 	m.Handle("/v1/", r.Handler())
 	if *page == "yes" || (*page == "auto" && !on) {
@@ -267,8 +268,8 @@ func relayCmd(ctx context.Context, fs *flag.FlagSet, args []string) error {
 	return err
 }
 
-// friends 定期取名单，认出其他贡献者的电脑
-func friends(ctx context.Context, r *relay.Relay, dir, list string) {
+// friends 定期取名单，认出其他贡献者的电脑和中继。hop 是愿不愿意替人接力
+func friends(ctx context.Context, r *relay.Relay, dir, list string, hop bool) {
 	src := roster.Default()
 	if list != "" {
 		s, err := source(list)
@@ -281,31 +282,40 @@ func friends(ctx context.Context, r *relay.Relay, dir, list string) {
 	if len(src) == 0 {
 		return
 	}
-	var keys atomic.Pointer[[]string]
+	var keys, urls atomic.Pointer[[]string]
 	r.Friends = func(k []byte) bool {
 		p := keys.Load()
 		return p != nil && slices.Contains(*p, string(k))
 	}
+	if hop {
+		r.Peers = func(u string) bool {
+			p := urls.Load()
+			return p != nil && slices.Contains(*p, u)
+		}
+	}
 	go func() {
 		for {
-			ks := []string{}
+			ks, us, wait := []string{}, []string{}, 6*time.Hour
 			for i, s := range src {
 				l, err := roster.Fetch(ctx, s, filepath.Join(dir, fmt.Sprintf("list-%d.json", i)))
 				if err != nil {
 					log.Print(say.Err(err))
+					wait = 5 * time.Minute // 可能是网络还没好，早点再试
 					continue
 				}
 				for _, e := range l.Relays {
+					us = append(us, e.URL)
 					if len(e.Key) == ed25519.PublicKeySize {
 						ks = append(ks, string(e.Key))
 					}
 				}
 			}
 			keys.Store(&ks)
+			urls.Store(&us)
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(6 * time.Hour):
+			case <-time.After(wait):
 			}
 		}
 	}()

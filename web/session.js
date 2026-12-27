@@ -1,6 +1,6 @@
 // 一次会话，和 internal/link 对应。操作端负责选线：每条线路一直测往返时间，挑最快的；断了就从另一条补发
 import { CONNECT, PAIR, DATA, CTL, handshake, cat } from './e2e.js';
-const enc = new TextEncoder(), dec = new TextDecoder(), CHUNK = 16384, FIN = 1, INNER = 2, EDGE = { direct: 0, own: 5, relay: 10 };
+const enc = new TextEncoder(), dec = new TextDecoder(), CHUNK = 16384, FIN = 1, INNER = 2, EDGE = { direct: 0, own: 5, relay: 10, hop: 15 };
 
 export class Session extends EventTarget {
   constructor(crypt) { super(); this.c = crypt; this.paths = new Map(); this.cur = null; this.keep = new Map(); this.base = this.next = this.want = this.acked = 0; this.ahead = new Map(); this.acc = []; this.ctls = new Set(); this.bad = new Set(); this.top = 0; this.moved = Date.now(); this.t = setInterval(() => this.tick(), 2000); }
@@ -72,12 +72,14 @@ export async function dial(relays, box, mode, me, peer, psk, name) {
   }
   if (won) return won.start(); const e = errs.find(e => e.final) || errs.find(e => e.code > 1 && e.code !== 4404) || errs.find(e => e.code === 1) || errs.find(e => e.code) || errs[0] || new Error('没有可用的中继'); throw e;
 }
-async function connect(relay, box) {
-  const u = new URL(relay); if (u.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(u.hostname)) throw new Error('中继地址不安全');
-  const ws = new WebSocket(u.href.replace(/^http/, 'ws').replace(/\/$/, '') + '/v1/to/' + encodeURIComponent(box)); ws.binaryType = 'arraybuffer';
+const secure = relay => {   const u = new URL(relay); if (u.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(u.hostname)) throw new Error('中继地址不安全'); return u.href.replace(/\/$/, ''); };
+/* via 是离自己近的另一台中继，由它再连 relay */
+async function connect(relay, box, via) {
+  relay = secure(relay);
+  const ws = new WebSocket((via ? secure(via) : relay).replace(/^http/, 'ws') + '/v1/to/' + encodeURIComponent(box) + (via ? '?via=' + encodeURIComponent(relay) : '')); ws.binaryType = 'arraybuffer';
   await new Promise((ok, no) => { const t = setTimeout(() => { ws.close(); no(new Error('连不上中继')); }, 10000); ws.onopen = () => { clearTimeout(t); ok(); }; ws.onerror = () => { clearTimeout(t); no(new Error('连不上中继')); }; }); return ws;
 }
-const attachWS = (s, id, ws, url) => { const h = s.add(id, 'relay', b => { if (ws.readyState !== 1) throw new Error('closed'); ws.send(b); }, () => ws.close()), p = s.paths.get(id); if (p) p.url = url; ws.onmessage = e => h.recv(new Uint8Array(e.data)); ws.onclose = () => h.gone(); return h; };
+const attachWS = (s, id, ws, url, via) => { const h = s.add(id, via ? 'hop' : 'relay', b => { if (ws.readyState !== 1) throw new Error('closed'); ws.send(b); }, () => ws.close()), p = s.paths.get(id); if (p) { p.url = via || url; p.to = via && url; } ws.onmessage = e => h.recv(new Uint8Array(e.data)); ws.onclose = () => h.gone(); return h; };
 async function one(relay, box, mode, me, peer, psk, name) {
   const ws = await connect(relay, box), q = []; let wake = null, end = null; ws.onmessage = e => { q.push(new Uint8Array(e.data)); wake?.(); }; ws.onclose = e => { end = e; wake?.(); };
   try {
@@ -90,9 +92,17 @@ async function one(relay, box, mode, me, peer, psk, name) {
   } catch (e) { ws.close(); if (e instanceof DOMException) { const x = new Error('身份核对失败：对方不是你配对的那台电脑'); x.final = true; throw x; } throw e; }
 }
 /* 从另一台中继再接一条线路进来。票在加密会话里交给电脑，只能用一次 */
-export async function more(s, relay, box) {
+export async function more(s, relay, box, via) {
   const id = nextId(), t = crypto.getRandomValues(new Uint8Array(32)), ok = signalOf(s, m => m.t === 'join' && m.id === id); s.signal({ t: 'join', id, ticket: btoa(String.fromCharCode(...t)) }); await ok;
-  const ws = await connect(relay, box); if (s.dead) return ws.close(); ws.send(cat(Uint8Array.of(0x12), t)); attachWS(s, id, ws, relay);
+  const ws = await connect(relay, box, via); if (s.dead) return ws.close(); ws.send(cat(Uint8Array.of(0x12), t)); attachWS(s, id, ws, relay, via); return s.paths.get(id);
+}
+/* 两台中继接力：每边都走离自己近的一台，中间一段是服务器之间的线路。逐条实测，比现在快才留下 */
+export async function hop(s, near, far, box) {
+  for (const n of near) for (const f of far) {
+    if (s.dead || s.cur?.kind !== 'relay') return; if (n.url === secure(f) || s.bad.has(n.url) || n.rtt > s.cur.rtt * .7) continue;
+    let p; try { p = await more(s, f, box, n.url); } catch { continue; } if (!p) continue; await new Promise(r => setTimeout(r, 5000));
+    if (s.paths.get(p.id) === p && s.cur !== p) s.drop(p);
+  }
 }
 
 /* ---- 直连，以及经自己另一台电脑 ---- */

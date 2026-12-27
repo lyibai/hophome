@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -294,5 +296,92 @@ func TestHours(t *testing.T) {
 		if New(l).Open() != x.open {
 			t.Errorf("%d 点，时段 %d-%d", h, x.from, x.to)
 		}
+	}
+}
+
+func TestHop(t *testing.T) { // 操作端 - 近的中继 - 电脑挂号的中继
+	_, k, _ := ed25519.GenerateKey(nil)
+	pub := k.Public().(ed25519.PublicKey)
+	l := Default
+	l.Each = 2
+	far := New(l)
+	far.Friends = func(b []byte) bool { return string(b) == string(pub) }
+	fu := serve(t, far)
+	h, id, err := enrol(t, fu, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	near := New(Default)
+	near.Seed = k
+	nu := serve(t, near)
+	at := func(u, next string) *websocket.Conn { return dial(t, u, "/v1/to/"+id+"?via="+url.QueryEscape(next)) }
+	if _, err := read(t, at(nu, fu)); websocket.CloseStatus(err) != 4403 {
+		t.Fatal("没有打开接力时应当拒绝：", err)
+	}
+	near.Peers = func(u string) bool { return u == fu }
+	web := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("被用来访问名单以外的地址") }))
+	defer web.Close()
+	if _, err := read(t, at(nu, web.URL)); websocket.CloseStatus(err) != 4403 {
+		t.Fatal(err)
+	}
+	if _, err := read(t, dial(t, nu, "/v1/to/nobody?via="+url.QueryEscape(fu))); websocket.CloseStatus(err) != 4404 {
+		t.Fatal("后一台说的原因没有带回来：", err)
+	}
+	for i := range 3 { // 后一台不按前一台的地址算上限，仍按电脑算
+		a := at(nu, fu)
+		if i == 2 {
+			if _, err := read(t, a); websocket.CloseStatus(err) != 4429 {
+				t.Fatal(err)
+			}
+			break
+		}
+		m, err := read(t, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := dial(t, fu, "/v1/join/"+m["c"])
+		a.Write(t.Context(), websocket.MessageBinary, []byte("去"))
+		if _, x, err := b.Read(t.Context()); err != nil || string(x) != "去" {
+			t.Fatal(string(x), err)
+		}
+		b.Write(t.Context(), websocket.MessageBinary, []byte("回"))
+		if _, x, err := a.Read(t.Context()); err != nil || string(x) != "回" {
+			t.Fatal(string(x), err)
+		}
+	}
+	q := httptest.NewRequest("GET", "http://far.example/v1/to/x", nil)
+	for _, x := range []struct {
+		host string
+		age  time.Duration
+		ok   bool
+	}{{"far.example", 0, true}, {"other.example", 0, false}, {"far.example", time.Hour, false}} {
+		if q.Header.Set(hopHead, pass(k, x.host, time.Now().Add(-x.age))); far.passed(q) != x.ok {
+			t.Fatal("中继的身份核对不对：", x)
+		}
+	}
+}
+
+func TestNewDeviceQuota(t *testing.T) {
+	r := New(Default)
+	u := serve(t, r)
+	h, id, err := enrol(t, u, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range freshMax {
+		if c := call(t, u, id, h); c != 0 {
+			t.Fatal(c)
+		}
+	}
+	if a := dial(t, u, "/v1/to/"+id); a != nil {
+		if _, err := read(t, a); websocket.CloseStatus(err) != 4429 {
+			t.Fatal("新设备的额度没有起作用：", err)
+		}
+	}
+	r.mu.Lock()
+	r.seen[id] = time.Now().Add(-2 * fresh)
+	r.mu.Unlock()
+	if c := call(t, u, id, h); c != 0 {
+		t.Fatal("来得久了应当恢复正常额度：", c)
 	}
 }

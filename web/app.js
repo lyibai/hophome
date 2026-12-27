@@ -1,6 +1,6 @@
 import { newKey, b64, unb64 } from './e2e.js';
-import { dial, direct, more, own, CONNECT, PAIR } from './session.js';
-import { find } from './roster.js';
+import { dial, direct, more, hop, own, CONNECT, PAIR } from './session.js';
+import { find, near } from './roster.js';
 import { tr, line, page, zh, setLang } from './say.js';
 import { Sound } from './sound.js';
 import { Files } from './files.js';
@@ -44,7 +44,7 @@ async function reach(p, mode = CONNECT, psk = null, early) {
 /* 保持几条线路：一直试直连，并从另外的中继再接一两条，断掉一条就补上 */
 function upkeep(s, R, p) {
   let fixing = false; const has = k => [...s.paths.values()].filter(x => x.kind === k), relays = async () => { if (fixing) return; fixing = true; for (const u of p.r) { if (s.dead || has('relay').length >= 3) break; if (!s.bad.has(u) && !has('relay').some(x => x.url === u)) await more(s, u, p.m).catch(() => { }); } fixing = false; };
-  const straight = () => has('direct').length || direct(s, R.stun).catch(() => { }); straight(); relays(); let n = 0; const t = setInterval(() => { relays(); if (++n % 3 === 0) straight(); /* 换了网络以后可能又能直连 */ }, 20000); s.addEventListener('close', () => clearInterval(t));
+  const straight = () => has('direct').length || direct(s, R.stun).catch(() => { }); straight(); relays(); let n = 0, slow = 0; const t = setInterval(() => { relays(); if (++n % 3 === 0) straight(); /* 换了网络以后可能又能直连 */ if (p.l?.length && s.cur?.kind === 'relay' && s.cur.rtt > 60 && n >= slow) { slow = n + 15; near(p.l).then(ns => hop(s, ns, p.r.slice(0, 2), p.m)).catch(() => { }); } }, 20000); s.addEventListener('close', () => clearInterval(t));
   s.addEventListener('signal', e => { if (e.detail.t === 'news') fresh(s, p, e.detail.new); }); if (R.new?.length) fresh(s, p, R.new);
 }
 const day = t => new Date(t).toLocaleString(zh ? 'zh-CN' : 'en-AU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -135,11 +135,11 @@ async function viaOwn(auto) {
   if (!auto) toast(tr('别的电脑都不在线，或没有允许中转'));
 }
 
-const LINE = { direct: tr('直连'), own: tr('经自己的电脑'), relay: tr('经中继') };
+const LINE = { direct: tr('直连'), own: tr('经自己的电脑'), relay: tr('经中继'), hop: tr('经两台中继') };
 function lines() {
   if (!S?.cur) return; const c = S.cur; $('line').textContent = LINE[c.kind] + (c.rtt ? ` ${Math.round(c.rtt)} ms` : ''); if ($('panel').dataset.k !== 'line' || $('panel').hidden) return;
   const ps = [...S.paths.values()].sort((a, b) => S.score(a) - S.score(b)), rel = ps.find(p => p.kind === 'relay' && p.rtt), save = c.kind !== 'relay' && rel && c.rtt ? Math.round(rel.rtt - c.rtt) : 0;
-  $('panel').replaceChildren(el('p', { textContent: save > 0 ? tr('现在走「{0}」，比经中继快 {1} ms。', LINE[c.kind], save) : tr('现在走「{0}」。', LINE[c.kind]) }), el('table', {}, ...ps.map(p => el('tr', { className: p === c ? 'on' : '' }, el('td', { textContent: LINE[p.kind] + (p.url ? ' · ' + new URL(p.url).host : '') }), el('td', { textContent: p.rtt ? Math.round(p.rtt) + ' ms' : tr('正在测') })))), el('button', { textContent: tr('试试经我的另一台电脑'), hidden: !!now?.temp, onclick: () => viaOwn(false) }));
+  $('panel').replaceChildren(el('p', { textContent: save > 0 ? tr('现在走「{0}」，比经中继快 {1} ms。', LINE[c.kind], save) : tr('现在走「{0}」。', LINE[c.kind]) }), el('table', {}, ...ps.map(p => el('tr', { className: p === c ? 'on' : '' }, el('td', { textContent: LINE[p.kind] + (p.url ? ' · ' + new URL(p.url).host : '') + (p.to ? ' → ' + new URL(p.to).host : '') }), el('td', { textContent: p.rtt ? Math.round(p.rtt) + ' ms' : tr('正在测') })))), el('button', { textContent: tr('试试经我的另一台电脑'), hidden: !!now?.temp, onclick: () => viaOwn(false) }));
 }
 function panel(k, fill) { const p = $('panel'); if (!p.hidden && p.dataset.k === k) { p.hidden = true; return; } p.dataset.k = k; p.hidden = false; $('line').setAttribute('aria-expanded', k === 'line'); fill(); }
 $('line').onclick = () => panel('line', lines); $('bye').onclick = () => { state(); leave(); }; $('fs').onclick = () => document.fullscreenElement ? document.exitFullscreen() : $('view').requestFullscreen?.().catch(() => { });

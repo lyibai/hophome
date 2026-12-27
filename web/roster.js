@@ -11,11 +11,21 @@ export async function byRule(box, es, n) {
   const s = (await Promise.all(es.map(async e => [[...new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(box + '|' + e.url)))].map(x => x.toString(16).padStart(2, '0')).join(''), e]))).sort((a, b) => a[0] < b[0] ? -1 : 1), own = new Set(), r = [];
   for (const [, e] of s) if (r.length < n && !own.has(e.owner)) { own.add(e.owner); r.push(e); } return r;
 }
-export async function find(lists, box, n = 4) {
+async function entries(lists) {
   const es = [];
   for (const s of lists || []) {
     const got = (await Promise.all(s.urls.map(async u => { try { const r = await fetch(u, { cache: 'no-cache', credentials: 'omit', signal: AbortSignal.timeout(8000) }); return await open(s.key, await r.text()); } catch (e) { console.warn(u, e.message); } }))).filter(Boolean).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
     for (const e of got?.relays || []) if (!es.some(x => x.url === e.url)) es.push(e);
   }
-  return (await byRule(box, es, n)).map(e => e.url);
+  return es;
+}
+export const find = async (lists, box, n = 4) => (await byRule(box, await entries(lists), n)).map(e => e.url);
+/* 离这里最近、愿意接力的几台中继。第一次请求包含建立连接，第二次才是往返时间。量一次管半小时 */
+let last = null;
+export function near(lists, n = 2) {
+  const k = JSON.stringify(lists); if (last?.k === k && Date.now() - last.at < 18e5) return last.r;
+  const r = (async () => {
+    const es = await entries(lists), got = []; await Promise.all(Array.from({ length: 8 }, async () => { for (let e; (e = es.pop());) try { let d, t, m; for (let i = 0; i < 2; i++) { t = performance.now(); m = await (await fetch(e.url + '/v1/status', { cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(4000) })).json(); d = performance.now() - t; } if (m.hop && m.open) got.push({ url: e.url, owner: e.owner, rtt: d }); } catch { /* 这台现在不通 */ } }));
+    const own = new Set(); return got.sort((a, b) => a.rtt - b.rtt).filter(e => !own.has(e.owner) && own.add(e.owner)).slice(0, n);
+  })(); last = { k, at: Date.now(), r }; return r;
 }

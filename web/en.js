@@ -173,4 +173,5 @@ export const en = {
   "包含：{0}": "Includes: {0}",
   "没有包含：{0}": "Not included: {0}",
   "复制链接": "Copy link",
+  "经两台中继": "Via two relays",
 };

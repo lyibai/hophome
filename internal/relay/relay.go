@@ -54,6 +54,8 @@ type Relay struct {
 	Key     []byte                // 这台中继主人的公钥。凭证由它签发的电脑算「自己的」
 	Private bool                  // 只给自己的电脑用
 	Friends func(key []byte) bool // 这个公钥是不是其他贡献者
+	Seed    ed25519.PrivateKey    // 主人的私钥，去别的中继时证明自己是谁
+	Peers   func(url string) bool // 可以接力去哪些中继；为空就不接力
 	Info    map[string]any        // 附在公开状态里的内容，比如版本
 
 	all   *rate.Limiter
@@ -62,6 +64,7 @@ type Relay struct {
 	hosts map[string]*host
 	waits map[string]chan peer
 	ips   map[string]int
+	seen  map[string]time.Time // 每台设备第一次来挂号的时间，只在内存里
 	live  int
 	bytes atomic.Int64
 	month atomic.Int64
@@ -79,8 +82,15 @@ type host struct {
 	rank int
 }
 
+// 刚来不久的设备额度低一些，免得有人不停换身份来占位子
+const (
+	fresh    = time.Hour // 来了这么久就不算新
+	freshMax = 3         // 新设备同时的会话数：画面、文件、终端各一个
+	seenMax  = 50_000
+)
+
 func New(l Limits) *Relay {
-	r := &Relay{Limits: l, all: rate.NewLimiter(rate.Inf, 0), each: map[string]int{}, hosts: map[string]*host{}, waits: map[string]chan peer{}, ips: map[string]int{}}
+	r := &Relay{Limits: l, all: rate.NewLimiter(rate.Inf, 0), each: map[string]int{}, hosts: map[string]*host{}, waits: map[string]chan peer{}, ips: map[string]int{}, seen: map[string]time.Time{}}
 	if l.Total > 0 {
 		r.all = rate.NewLimiter(rate.Limit(l.Total), max(l.Total/4, 4*maxFrame))
 	}
@@ -129,7 +139,7 @@ func (r *Relay) Handler() http.Handler {
 	m.HandleFunc("GET /v1/to/{id}", r.guard(r.to))
 	m.HandleFunc("GET /v1/status", func(w http.ResponseWriter, _ *http.Request) { // 只有总数，没有任何设备或来源
 		r.mu.Lock()
-		o := map[string]any{"hosts": len(r.hosts), "sessions": r.live, "bytes": r.bytes.Load(), "open": r.Open()}
+		o := map[string]any{"hosts": len(r.hosts), "sessions": r.live, "bytes": r.bytes.Load(), "open": r.Open(), "hop": r.Peers != nil && !r.Private}
 		for k, v := range r.Info {
 			o[k] = v
 		}
@@ -156,7 +166,7 @@ func (r *Relay) guard(f func(http.ResponseWriter, *http.Request, *websocket.Conn
 	return func(w http.ResponseWriter, q *http.Request) {
 		ip := r.ip(q)
 		r.mu.Lock()
-		if r.ips[ip] >= r.Limits.PerIP {
+		if r.ips[ip] >= r.Limits.PerIP && !r.passed(q) {
 			r.mu.Unlock()
 			http.Error(w, "too many connections", http.StatusTooManyRequests)
 			return
@@ -208,7 +218,7 @@ func (r *Relay) host(_ http.ResponseWriter, q *http.Request, ws *websocket.Conn)
 		return
 	}
 	id := ID(m.K)
-	h := &host{ws, stop, r.rank(m.V, id)}
+	h := &host{ws: ws, stop: stop, rank: r.rank(m.V, id)}
 	if r.Private && h.rank != own {
 		ws.Close(4403, "private")
 		return
@@ -221,6 +231,16 @@ func (r *Relay) host(_ http.ResponseWriter, q *http.Request, ws *websocket.Conn)
 		return
 	}
 	r.hosts[id] = h
+	if len(r.seen) >= seenMax { // 装满了，忘掉已经不在线的
+		for k := range r.seen {
+			if r.hosts[k] == nil {
+				delete(r.seen, k)
+			}
+		}
+	}
+	if r.seen[id].IsZero() {
+		r.seen[id] = time.Now()
+	}
 	r.mu.Unlock()
 	if old != nil {
 		old.stop() // 同一台设备重新连上了
@@ -254,7 +274,10 @@ func (r *Relay) host(_ http.ResponseWriter, q *http.Request, ws *websocket.Conn)
 }
 
 func (r *Relay) rank(v, id string) int {
-	k := roster.Vouched(v, id)
+	return r.rankKey(roster.Vouched(v, id))
+}
+
+func (r *Relay) rankKey(k []byte) int {
 	switch {
 	case k == nil:
 	case bytes.Equal(k, r.Key):
@@ -274,12 +297,26 @@ func (r *Relay) admit(h *host, id, ip string) bool {
 	case stranger:
 		most = max(1, most*4/5)
 	}
-	return r.live < most && r.Open() && (r.Limits.Each == 0 || (r.each["h"+id] < r.Limits.Each && r.each["i"+ip] < r.Limits.Each))
+	each := r.Limits.Each
+	if h.rank == stranger && id != "" && time.Since(r.seen[id]) < fresh {
+		most = max(1, most/2)
+		if each == 0 || each > freshMax {
+			each = freshMax
+		}
+	}
+	return r.live < most && r.Open() && (each == 0 || r.each["h"+id] < each) && (r.Limits.Each == 0 || ip == "" || r.each["i"+ip] < r.Limits.Each)
 }
 
 // to 操作端来找一台设备：敲门，等它连过来，再把两头接上
 func (r *Relay) to(_ http.ResponseWriter, q *http.Request, ws *websocket.Conn) {
 	c, ch, id, ip := token(), make(chan peer, 1), q.PathValue("id"), r.ip(q)
+	if n := q.URL.Query().Get("via"); n != "" {
+		r.via(q, ws, n, id, ip)
+		return
+	}
+	if r.passed(q) {
+		ip = ""
+	}
 	r.mu.Lock()
 	h := r.hosts[id]
 	full := h != nil && !r.admit(h, id, ip)
@@ -299,13 +336,8 @@ func (r *Relay) to(_ http.ResponseWriter, q *http.Request, ws *websocket.Conn) {
 		return
 	}
 	defer func() {
+		r.leave(id, ip)
 		r.mu.Lock()
-		r.live--
-		for _, k := range []string{"h" + id, "i" + ip} {
-			if r.each[k]--; r.each[k] <= 0 {
-				delete(r.each, k)
-			}
-		}
 		delete(r.waits, c)
 		r.mu.Unlock()
 		select { // 刚好在放弃的同时连过来的
@@ -352,7 +384,10 @@ type peer struct {
 }
 
 func (r *Relay) pipe(ctx context.Context, a, b *websocket.Conn, mine bool) {
-	ctx, stop := context.WithCancelCause(ctx)
+	ctx, cut := context.WithCancel(ctx)
+	defer cut()
+	end := make(chan error, 2)
+	stop := func(err error) { end <- err }
 	one := func(from, to *websocket.Conn) {
 		var debt time.Duration // 发得太快就歇一会儿
 		last := time.Now()
@@ -372,7 +407,7 @@ func (r *Relay) pipe(ctx context.Context, a, b *websocket.Conn, mine bool) {
 			if !mine {
 				r.month.Add(int64(len(m)))
 				if r.all.WaitN(ctx, len(m)) != nil {
-					stop(context.Cause(ctx))
+					stop(ctx.Err())
 					return
 				}
 				if r.Limits.Month > 0 && r.Month() >= r.Limits.Month {
@@ -396,7 +431,15 @@ func (r *Relay) pipe(ctx context.Context, a, b *websocket.Conn, mine bool) {
 	}
 	go one(a, b)
 	go one(b, a)
-	<-ctx.Done()
-	a.Close(4000, "peer left")
-	b.Close(4000, "peer left")
+	err := <-end
+	code, why := websocket.StatusCode(4000), "peer left"
+	if c := websocket.CloseStatus(err); c >= 4400 && c < 4500 { // 接力时，把后一台说的原因带回去
+		code, why = c, "relayed"
+	}
+	// 先说明原因再断开：直接取消的话，对方只会看到连接突然没了
+	var g sync.WaitGroup
+	for _, ws := range []*websocket.Conn{a, b} {
+		g.Go(func() { ws.Close(code, why) })
+	}
+	g.Wait()
 }
