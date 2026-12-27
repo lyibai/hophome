@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
-      - run: mkdir site && cp -r web/*.html web/*.js web/*.css web/*.svg web/*.webmanifest web/vendor site/ && if [ -f relays/list.json ]; then cp relays/list.json site/; fi
+      - run: mkdir site && cp -r web/*.html web/*.js web/*.css web/*.svg web/*.png web/*.webmanifest web/vendor site/ && if [ -f relays/list.json ]; then cp relays/list.json site/; fi
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5
         with: { path: site }
       - id: d
