@@ -6,6 +6,7 @@ import (
 	"os/exec"
 
 	"github.com/lyibai/hophome/internal/platform"
+	"github.com/lyibai/hophome/internal/say"
 )
 
 func getClipboard() string                  { return platform.Clipboard() }
@@ -21,10 +22,10 @@ func Main(f func()) { platform.Main(f) }
 func Access(ask bool) (missing []string) {
 	v := platform.Access(ask)
 	if v&1 == 0 {
-		missing = append(missing, "录屏与系统录音")
+		missing = append(missing, say.T("录屏与系统录音"))
 	}
 	if v&2 == 0 {
-		missing = append(missing, "辅助功能")
+		missing = append(missing, say.T("辅助功能"))
 	}
 	return
 }

@@ -36,7 +36,7 @@ func TestRelease(t *testing.T) {
 			continue
 		}
 		x := bytes.Clone(b)
-		x[i] = 'B'
+		x[i] = 'Q' // 换成 B 只动最低一位，在 base64 结尾处可能是没用到的位
 		if _, err := Open(pub, x); err == nil {
 			t.Fatal("改过的清单也认了")
 		}
