@@ -171,22 +171,33 @@ func probe(ctx context.Context, e roster.Entry) error {
 		}
 	}
 	u, _ := url.Parse(e.URL)
-	x, err := net.Dial("udp", net.JoinHostPort(u.Hostname(), "3478"))
+	_, err = askSTUN(net.JoinHostPort(u.Hostname(), "3478"))
+	return err
+}
+
+// askSTUN 问出自己的公网地址，顺便看 UDP 通不通
+func askSTUN(addr string) (string, error) {
+	x, err := net.Dial("udp", addr)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer x.Close()
-	x.SetDeadline(time.Now().Add(3 * time.Second))
 	m := stun.MustBuild(stun.TransactionID, stun.BindingRequest)
 	b := make([]byte, 1500)
 	for range 3 {
 		x.Write(m.Raw)
 		x.SetReadDeadline(time.Now().Add(time.Second))
-		if n, err := x.Read(b); err == nil && stun.IsMessage(b[:n]) {
-			return nil
+		n, err := x.Read(b)
+		if err != nil || !stun.IsMessage(b[:n]) {
+			continue
+		}
+		r := &stun.Message{Raw: b[:n]}
+		var a stun.XORMappedAddress
+		if r.Decode() == nil && a.GetFrom(r) == nil {
+			return a.IP.String(), nil
 		}
 	}
-	return errors.New("UDP 3478 没有回应，防火墙可能没有放行")
+	return "", errors.New("UDP 3478 没有回应，防火墙可能没有放行")
 }
 
 /* ---- 更新 ---- */

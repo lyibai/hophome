@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -45,6 +46,7 @@ const usage = `一跳到家（HopHome） %s
                                           clip no-clip bridge no-bridge
   hophome remove <编号>                   移除一台设备，正在进行的远程会马上断开
   hophome log [-clear]                    连接记录，只存在这台电脑上
+  hophome check                           连不上时用：逐项检查，说出哪里不对
   hophome help                            临时让别人帮忙：每次都要你同意，用完不留下任何权限
   hophome update                          更新，会核对签名
 
@@ -95,7 +97,7 @@ func ask(q string) string {
 
 // menu 双击打开时的简单菜单，不用记命令
 func menu(st *host.Store) error {
-	fmt.Print(say.F("一跳到家（HopHome） %s\n\n  1  装在这台电脑上，以后随时远程它\n  2  临时让别人帮忙，用完不留下任何权限\n  3  再配对一台设备\n  4  已配对的设备\n  5  从这台电脑上移除\n\n", Version))
+	fmt.Print(say.F("一跳到家（HopHome） %s\n\n  1  装在这台电脑上，以后随时远程它\n  2  临时让别人帮忙，用完不留下任何权限\n  3  再配对一台设备\n  4  已配对的设备\n  5  从这台电脑上移除\n  6  连不上，检查一下\n\n", Version))
 	switch ask(say.T("输入数字后按回车：")) {
 	case "1":
 		if err := ready(st); err != nil {
@@ -121,6 +123,10 @@ func menu(st *host.Store) error {
 		if err := run("uninstall", nil, st); err != nil {
 			return err
 		}
+	case "6":
+		if err := run("check", nil, st); err != nil {
+			fmt.Println(say.Err(err))
+		}
 	default:
 		return nil
 	}
@@ -133,8 +139,17 @@ func ready(st *host.Store) error {
 	if c, err := st.Load(); (err == nil && (len(c.Relays) > 0 || len(c.Lists) > 0)) || len(roster.Default()) > 0 {
 		return run("setup", nil, st)
 	}
-	r := ask(say.T("中继地址（https:// 开头，向提供中继的人要）："))
-	return run("setup", []string{"-relay", r}, st)
+	for {
+		r := ask(say.T("中继地址（https:// 开头，向提供中继的人要）："))
+		if r == "" {
+			return errors.New("请用 -relay 指定至少一台中继")
+		}
+		err := run("setup", []string{"-relay", r}, st)
+		if err == nil {
+			return nil
+		}
+		fmt.Println(say.Err(err)) // 多半是打错了，再问一次
+	}
 }
 
 func run(cmd string, args []string, st *host.Store) error {
@@ -176,6 +191,11 @@ func run(cmd string, args []string, st *host.Store) error {
 		c, err := st.Load()
 		if err != nil {
 			return errors.New("还没有设置，请先运行：hophome setup")
+		}
+		if b, w := desktopProblems(); runtime.GOOS == "linux" {
+			for _, x := range append(b, w...) {
+				fmt.Println("! " + x)
+			}
 		}
 		p, err := install(st)
 		if err != nil {
@@ -246,6 +266,9 @@ func run(cmd string, args []string, st *host.Store) error {
 		for _, r := range st.Records() {
 			fmt.Printf("%s  %s  %s (%s)\n", r.At.Local().Format("02/01/2006 15:04:05"), say.Line(r.What), r.Name, r.Device)
 		}
+	case "check":
+		fs.Parse(args)
+		return check(ctx, st)
 	case "help":
 		return assist(ctx, fs, args, st)
 	case "update":
@@ -282,11 +305,18 @@ func setup(fs *flag.FlagSet, args []string, st *host.Store) error {
 	vouch := fs.String("vouch", "", say.T("贡献凭证，在自己的中继上用 hophome relay vouch 生成"))
 	port := fs.Int("port", -1, say.T("固定用这个 UDP 端口，并请路由器临时打开它，更容易直连；0 是不用"))
 	fs.Parse(args)
+	// 常有人只抄域名，补上 https://
+	full := func(s string) string {
+		if s = strings.TrimRight(strings.TrimSpace(s), "/"); s != "" && !strings.Contains(s, "://") {
+			s = "https://" + s
+		}
+		return s
+	}
 	h, _ := os.Hostname()
 	if _, err := st.Init(h); err != nil {
 		return err
 	}
-	return st.Edit(func(c *host.Config) error {
+	err := st.Edit(func(c *host.Config) error {
 		if *rs == "none" {
 			if c.Relays, c.STUN = []string{}, nil; c.Page != "" && len(roster.Default()) > 0 {
 				c.Page = ""
@@ -294,13 +324,16 @@ func setup(fs *flag.FlagSet, args []string, st *host.Store) error {
 		} else if *rs != "" {
 			c.Relays, c.STUN = nil, nil
 			for _, r := range strings.Split(*rs, ",") {
-				u, err := url.Parse(strings.TrimRight(strings.TrimSpace(r), "/"))
+				u, err := url.Parse(full(r))
 				if err != nil || u.Host == "" || (u.Scheme != "https" && !roster.Local(u.Hostname())) {
 					return errors.New(say.F("中继地址要以 https:// 开头：%s", r))
 				}
 				c.Relays = append(c.Relays, u.String())
 			}
 			c.Page = c.Relays[0]
+			if *page == "" {
+				c.Page = serving(c.Relays)
+			}
 		}
 		if *list == "none" {
 			c.Lists = nil
@@ -315,11 +348,11 @@ func setup(fs *flag.FlagSet, args []string, st *host.Store) error {
 			}
 		}
 		if *page != "" {
-			u, err := url.Parse(*page)
+			u, err := url.Parse(full(*page))
 			if err != nil || u.Host == "" || (u.Scheme != "https" && !roster.Local(u.Hostname())) {
 				return errors.New(say.F("网址要以 https:// 开头：%s", *page))
 			}
-			c.Page = *page
+			c.Page = u.String()
 		}
 		if *stun != "" {
 			c.STUN = strings.Split(*stun, ",")
@@ -355,6 +388,22 @@ func setup(fs *flag.FlagSet, args []string, st *host.Store) error {
 		fmt.Println(say.F("已保存。电脑名：%s\n中继：%s\n操作界面：%s", c.Name, where, c.Page))
 		return nil
 	})
+	if c, e := st.Load(); err == nil && e == nil && (*rs != "" || *page != "") {
+		if e := webpage(context.Background(), c.Page); e != nil {
+			fmt.Println("! " + say.F("操作界面 %s：%s", c.Page, say.Err(e)))
+		}
+	}
+	return err
+}
+
+// serving 分享的中继不提供操作界面，所以挑第一台真的提供的；都不行就先用第一台
+func serving(relays []string) string {
+	for _, r := range relays {
+		if webpage(context.Background(), r) == nil {
+			return r
+		}
+	}
+	return relays[0]
 }
 
 // source 网址#公钥

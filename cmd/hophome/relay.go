@@ -82,6 +82,14 @@ const shareText = `要不要把这台中继也分享给其他人用？
 func relayCmd(ctx context.Context, fs *flag.FlagSet, args []string) error {
 	l := relay.Default
 	dir := "certs"
+	if _, err := os.Stat(dir); err != nil {
+		if _, err := os.Stat(serviceDir); err == nil { // 装成服务的中继把东西放在这里
+			dir = serviceDir
+		}
+	}
+	if len(args) > 0 && args[0] == "uninstall" {
+		return removeRelay()
+	}
 	if len(args) > 0 && args[0] == "vouch" {
 		fs.StringVar(&dir, "certs", dir, say.T("中继运行时用的那个目录"))
 		fs.Parse(args[1:])
@@ -114,7 +122,17 @@ func relayCmd(ctx context.Context, fs *flag.FlagSet, args []string) error {
 	fs.IntVar(&l.Sessions, "sessions", l.Sessions, say.T("同时转发的会话数上限"))
 	fs.IntVar(&l.Each, "each", l.Each, say.T("同一台电脑、同一来源同时的会话数上限"))
 	fs.IntVar(&l.PerIP, "per-ip", l.PerIP, say.T("同一来源同时的连接数上限"))
+	inst := fs.Bool("install", false, say.T("装成系统服务，开机自动运行；要用 sudo，用 hophome relay uninstall 移除"))
 	fs.Parse(args)
+	if *inst {
+		if err := needRoot(); err != nil {
+			return err
+		}
+		if *domain == "" && *ip == "" && !set(fs, "listen") {
+			return errors.New("请同时填 -domain 或 -ip")
+		}
+		dir = serviceDir
+	}
 	s, err := openStation(dir)
 	if err != nil {
 		return err
@@ -150,6 +168,9 @@ func relayCmd(ctx context.Context, fs *flag.FlagSet, args []string) error {
 	}
 	if err := s.save(); err != nil {
 		return err
+	}
+	if *inst {
+		return installRelay(args, s.Share != nil && *s.Share)
 	}
 	pub := s.key().Public().(ed25519.PublicKey)
 	r := relay.New(l)

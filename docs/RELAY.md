@@ -19,6 +19,21 @@ hophome relay -domain relay.example.com -share yes -owner 你的名字 -region S
 
 不加 `-share` 时，第一次在终端里运行会先说明再问你，直接按回车就是同意。用脚本或系统服务启动时不会问，按「不分享」处理，要分享必须写明 `-share yes`。随时可以用 `-share no` 关掉。
 
+### 开机自动运行
+
+用 systemd 的 Linux 服务器，加上 `-install` 就会装成服务：
+
+```sh
+sudo ./hophome relay -install -domain relay.example.com -share yes -owner 你的名字 -region Sydney
+```
+
+服务用单独的 `hophome-relay` 用户运行，不是 root，只能写 `/var/lib/hophome-relay`。证书和密钥都在那里，请备份 `relay.json`。以后要改参数，把整条命令改好再运行一次。
+
+```sh
+journalctl -u hophome-relay -e          # 看记录
+sudo hophome-relay relay uninstall      # 移除，证书和密钥会留下
+```
+
 ## 限额
 
 下面都是暂定的默认值，等有了试用数据再调整。
@@ -39,7 +54,7 @@ hophome relay -domain relay.example.com -share yes -owner 你的名字 -region S
 
 ```sh
 hophome id                        # 在电脑上，得到它的编号
-hophome relay vouch <编号>        # 在中继上，在运行中继的同一个目录里
+hophome relay vouch <编号>        # 在中继上；装成服务的前面加 sudo，没装的在运行中继的同一个目录里
 hophome setup -vouch <凭证>       # 回到电脑上
 ```
 

@@ -65,6 +65,12 @@ hophome relay -domain relay.example.com   # 有域名
 hophome relay -ip 你的公网地址             # 没有域名
 ```
 
+先这样在窗口里试一下。没问题以后，加上 `-install` 装成系统服务，开机会自动运行：
+
+```sh
+sudo ./hophome relay -install -domain relay.example.com
+```
+
 它会自动申请证书。第一次运行时会说明并询问要不要把它分享给其他人，见[贡献一台中继](docs/RELAY.md)。要放行 TCP 80、443 和 UDP 3478。前面已经有反向代理时，改用 `-listen 127.0.0.1:8480 -proxy`，并让代理支持 WebSocket、保留原来的 Host。
 
 不分享时，中继会同时提供操作界面。分享的中继不提供，操作界面要放在别处，见 `hophome relay -h` 里的 `-page`。
@@ -95,6 +101,7 @@ hophome install
 | `hophome allow <编号> no-files no-shell` | 改权限，可以分别关掉操作、文件、终端、剪贴板和借网络 |
 | `hophome remove <编号>` | 移除设备，正在进行的远程几秒内断开 |
 | `hophome log` | 连接记录 |
+| `hophome check` | 连不上时用：逐项检查，说出哪里不对 |
 | `hophome help` | 临时让别人帮忙 |
 | `hophome setup -port 41000` | 固定用一个 UDP 端口，并请家里的路由器临时打开它，更容易直连。默认不开 |
 | `hophome uninstall` | 停止并移除；加 `-purge` 连同配对记录一起删除 |
