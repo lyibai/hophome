@@ -3,6 +3,7 @@
 package desk
 
 import (
+	"errors"
 	"os/exec"
 
 	"github.com/lyibai/hophome/internal/platform"
@@ -42,3 +43,9 @@ func Notify(title, msg string, _ bool) {
 }
 
 func shut() bool { return false }
+
+// CanLock 还没在真的 Mac 上确认锁屏以后能不能远程解锁，先不提供，免得把人关在外面
+func CanLock() bool { return false }
+
+// Lock 锁屏
+func Lock() error { return errors.ErrUnsupported }

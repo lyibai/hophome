@@ -257,6 +257,14 @@ func (v *service) Execute(_ []string, r <-chan svc.ChangeRequest, s chan<- svc.S
 		h.Files = as("files")
 		run := as("shell")
 		h.Shell.Open = shell.Far(func(c context.Context, n shell.Conn) { run(c, n) })
+		h.CanLock = func() bool { return true }
+		h.Lock = func() error {
+			p, err := v.spawn(activeSession(), false)
+			if err != nil { // 没有人登录，本来就锁着
+				return nil
+			}
+			return helper.Tell(p, helper.Job{What: "lock"})
+		}
 		h.Notify = func(title, msg string, urgent bool) {
 			if urgent {
 				desk.Notify(title, msg, true)

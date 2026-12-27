@@ -25,7 +25,7 @@ const home = [tr('返回'), () => { state(); leave(); }];
 /* 只问事情的小窗口，不挡住正在进行的远程 */
 const asks = []; let asking = false;
 function dlg(title, fill) { asks.push([title, fill]); if (!asking) nextDlg(); }
-function nextDlg() { const q = asks.shift(); asking = !!q; $('dlg').hidden = !q; if (!q) return; const row = el('div', { className: 'row' }), box = el('div'); $('dcard').replaceChildren(el('b', { textContent: q[0] }), box, row); q[1](box, row, nextDlg); row.querySelector('button')?.focus(); }
+function nextDlg() { const q = asks.shift(); asking = !!q; $('dlg').hidden = !q; if (!q) return; const row = el('div', { className: 'row' }), box = el('div'); $('dcard').replaceChildren(el('b', { textContent: q[0] }), box, row); q[1](box, row, nextDlg); row.querySelector('button')?.focus({ preventScroll: true }); $('dcard').scrollTop = 0; }
 const btn = (t, f, p) => el('button', { textContent: t, onclick: f, className: p ? 'pri' : '' });
 
 /* 问问中继，电脑在不在。只在看着列表时问；有一台说在就是在，都问不到就不显示 */
@@ -39,8 +39,13 @@ setInterval(look, 30000); document.addEventListener('visibilitychange', look);
 
 function list() {
   $('empty').hidden = pcs.length > 0; $('invite').hidden = !pcs.some(p => !p.view); $('ios').hidden = kept;
-  $('list').replaceChildren(...pcs.map(p => el('div', { className: 'pc' }, el('b', { textContent: p.name }, up.has(p.k) ? el('small', { className: up.get(p.k) ? 'on' : '', textContent: up.get(p.k) ? tr('在线') : tr('不在线') }) : ''), btn(tr('连接'), () => connect(p), 1), el('div', { className: 'more' }, ...(p.no?.includes('files') ? [] : [btn(tr('文件'), () => sheet(p, 'files'))]), ...(p.no?.includes('shell') ? [] : [btn(tr('终端'), () => sheet(p, 'shell'))]), ...(p.view ? [] : [btn(tr('已配对的设备'), () => manage(p))]), btn(tr('移除'), () => forget(p))))));
+  $('list').replaceChildren(...pcs.map(p => el('div', { className: 'pc' }, el('b', { textContent: p.name }, up.has(p.k) ? el('small', { className: up.get(p.k) ? 'on' : '', textContent: up.get(p.k) ? tr('在线') : tr('不在线') }) : ''), btn(tr('连接'), () => connect(p), 1), el('div', { className: 'more' }, ...(p.no?.includes('files') ? [] : [btn(tr('文件'), () => sheet(p, 'files'))]), ...(p.no?.includes('shell') ? [] : [btn(tr('终端'), () => sheet(p, 'shell'))]), ...(p.view ? [] : [btn(tr('已配对的设备'), () => manage(p))]), btn(tr('改名'), () => rename(p)), btn(tr('移除'), () => forget(p))))));
 }
+/* 问一个新名字 */
+const naming = (title, old, note, done, back) => dlg(title, (box, row, end) => {
+  const i = el('input', { value: old, maxLength: 40, ariaLabel: tr('新名字') }), go = async e => { e?.preventDefault(); try { await done(i.value.trim()); end(); back?.(); } catch (x) { toast(line(x.message)); } }, f = el('form', { onsubmit: go }, i); box.append(...(note ? [el('p', { textContent: note })] : []), f); row.append(btn(tr('保存'), go, 1), btn(tr('取消'), () => { end(); back?.(); })); setTimeout(() => i.select());
+});
+const rename = p => naming(tr('给 {0} 改名', p.name), p.name, tr('只改这个浏览器里显示的名字。留空就用电脑自己的名字。'), async n => { p.nick = n; if (n) p.name = n; await put('pcs', pcs); list(); });
 const forget = p => state(tr('移除 {0}？', p.name), tr('只是让这个浏览器忘记它。要让这台设备以后连不上，请在那台电脑或另一台设备上移除它。'), [[tr('移除'), async () => { pcs = pcs.filter(x => x !== p); await put('pcs', pcs); state(); list(); }], [tr('取消'), () => state(), 1]]);
 
 /* 连上一台电脑：先试存下的中继，都找不到时再按名单找 */
@@ -48,7 +53,7 @@ async function reach(p, mode = CONNECT, psk = null, early) {
   const go = r => dial(r, p.m, mode, me, unb64(p.k), psk, myName()); let c;
   try { c = await go(p.r); } catch (e) { if (!p.l?.length) throw e; const r = (await find(p.l, p.m).catch(() => [])).filter(x => !p.r.includes(x)); if (!r.length) throw e; c = await go(r); }
   const got = ready(c.s); early?.(c.s); const R = await got; if (c.s.dead) throw new Error(tr('连接断开了，请重试'));
-  Object.assign(p, { name: R.name || c.info.name || p.name || tr('我的电脑'), view: R.view, no: ['files', 'shell'].filter(k => R[k] === false) }); if (R.relays?.length) p.r = R.relays; p.l = R.lists; if (R.macs) p.w = R.macs;
+  Object.assign(p, { name: p.nick || R.name || c.info.name || p.name || tr('我的电脑'), view: R.view, no: ['files', 'shell'].filter(k => R[k] === false) }); if (R.relays?.length) p.r = R.relays; p.l = R.lists; if (R.macs) p.w = R.macs;
   if (pcs.includes(p)) { await put('pcs', pcs); list(); } upkeep(c.s, R, p); return { s: c.s, R };
 }
 /* 保持几条线路：一直试直连，并从另外的中继再接一两条，断掉一条就补上 */
@@ -60,14 +65,19 @@ function upkeep(s, R, p) {
 const day = t => new Date(t).toLocaleString(zh ? 'zh-CN' : 'en-AU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 /* 有别的设备新配对了：万一二维码被别人拿到，马上就能发现 */
 function fresh(s, p, l) { for (const d of l) dlg(tr('{0} 配对了一台新设备', p.name), (box, row, end) => { box.append(el('p', { textContent: `${d.name} · ${day(d.added)}` }), el('p', { textContent: tr('是你自己配对的吗？如果不是，请马上移除它。') })); row.append(btn(tr('是我'), end, 1), btn(tr('不是我，移除它'), async () => { try { await remove(s.dead ? (await reach(p)).s : s, d.id); toast(tr('已移除 {0}', d.name)); end(); } catch (e) { toast(line(e.message)); } })); }); }
-const devices = (s, m) => new Promise((ok, no) => { const t = setTimeout(() => no(new Error(tr('电脑没有响应'))), 10000); s.addEventListener('signal', function f(e) { if (e.detail.t !== 'devices') return; clearTimeout(t); s.removeEventListener('signal', f); ok(e.detail.list); }); s.signal(m); });
+const devices = (s, m, want = 'devices') => new Promise((ok, no) => { const t = setTimeout(() => no(new Error(tr(want === 'log' ? '电脑没有响应，可能是版本太旧' : '电脑没有响应'))), 10000); s.addEventListener('signal', function f(e) { if (e.detail.t !== want) return; clearTimeout(t); s.removeEventListener('signal', f); ok(e.detail.list); }); s.signal(m); });
 const remove = async (s, id) => { const l = await devices(s, { t: 'remove', device: id }); if (l.some(d => d.id === id)) throw new Error(tr('没有移除成功')); return l; };
+/* 那台电脑记下的连接记录，新的在前 */
+const WHAT = { 开始: tr('开始'), 结束: tr('结束'), 远程桌面: tr('远程桌面'), 文件传输: tr('文件传输'), 终端: tr('终端'), 配对: tr('已配对'), 移除了设备: tr('移除了设备'), 请另一台设备配对: tr('请另一台设备配对'), 请这台电脑叫醒另一台: tr('请这台电脑叫醒另一台'), 借用网络中转: tr('借用网络中转'), 离开后锁屏: tr('离开后锁屏') };
+const records = (p, l, back) => dlg(tr('{0} 的连接记录', p.name), (box, row, end) => {
+  box.append(el('p', { textContent: l.length ? tr('最近 {0} 条。记录只存在那台电脑上。', l.length) : tr('还没有记录。') }), ...l.reverse().map(r => el('div', { className: 'dev' }, el('span', {}, el('b', { textContent: r.what.split('：').map(x => WHAT[x] || x).join(zh ? '：' : ': ') }), el('small', { textContent: `${r.name} · ${r.id} · ${day(r.at)}` }))))); row.append(btn(tr('完成'), () => { end(); back(); }, 1));
+});
 async function manage(p) {
   state(tr('正在连接 {0}…', p.name)); let s, l; try { ({ s } = await reach(p)); l = await devices(s, { t: 'devices' }); state(); } catch (e) { s?.close(); return state(tr('连接没有成功'), line(e.message), [[tr('知道了'), () => state(), 1]]); }
-  dlg(tr('能连上 {0} 的设备', p.name), (box, row, end) => {
-    const draw = l => box.replaceChildren(el('p', { textContent: tr('丢了哪台设备，就在这里移除它，它会马上断开，也不能再连。') }), ...l.map(d => el('div', { className: 'dev' }, el('span', {}, el('b', { textContent: d.name + (d.me ? tr('（这台）') : '') }), el('small', { textContent: (d.view ? tr('只能看') + ' · ' : '') + tr('{0} 配对', day(d.added)) })), ...(d.me ? [] : [el('button', { textContent: tr('移除'), onclick: async e => { const b = e.target; if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = tr('确定移除？'); return; } b.disabled = true; try { draw(await remove(s, d.id)); } catch (x) { toast(line(x.message)); b.disabled = false; } } })]))));
-    draw(l); row.append(btn(tr('完成'), () => { s.close(); end(); }, 1));
-  });
+  const show = () => dlg(tr('能连上 {0} 的设备', p.name), (box, row, end) => {
+    const draw = x => { l = x;  box.replaceChildren(el('p', { textContent: tr('丢了哪台设备，就在这里移除它，它会马上断开，也不能再连。') }), ...l.map(d => el('div', { className: 'dev' }, el('span', {}, el('b', { textContent: d.name + (d.me ? tr('（这台）') : '') }), el('small', { textContent: (d.view ? tr('只能看') + ' · ' : '') + tr('{0} 配对', day(d.added)) })), el('button', { textContent: tr('改名'), onclick: () => { naming(tr('给 {0} 改名', d.name), d.name, '', async n => { if (n) l = await devices(s, { t: 'rename', device: d.id, name: n }); }, show); end(); } }), ...(d.me ? [] : [el('button', { textContent: tr('移除'), onclick: async e => { const b = e.target; if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = tr('确定移除？'); return; } b.disabled = true; try { draw(await remove(s, d.id)); } catch (x) { toast(line(x.message)); b.disabled = false; } } })])))); };
+    draw(l); row.append(btn(tr('完成'), () => { s.close(); end(); }, 1), btn(tr('连接记录'), async () => { try { records(p, await devices(s, { t: 'log' }, 'log'), show); end(); } catch (e) { toast(line(e.message)); } }));
+  }); show();
 }
 
 /* 文件和终端各用一个单独的会话，不和画面抢线路 */
@@ -152,7 +162,7 @@ async function rouse(p) {
 /* 不等电脑先介绍自己就要画面，少等一个来回，离得远时能感觉到。画面可能先到，先存着 */
 function begin(s) { s.held = []; s.onmessage = b => s.held.push(b); s.signal({ t: 'desktop' }); hello(s); }
 function desk(s, r, p) {
-  info = {}; shut = false; shapes = {}; shape = null; S = s; R = r; $('home').hidden = true; $('view').hidden = false; s.onmessage = onmsg; s.addEventListener('paths', lines); $('dfiles').hidden = !R.files; $('dterm').hidden = !R.shell; $('snd').hidden = !!p.temp;
+  info = {}; shut = false; shapes = {}; shape = null; S = s; R = r; $('home').hidden = true; $('view').hidden = false; s.onmessage = onmsg; s.addEventListener('paths', lines); $('dfiles').hidden = !R.files; $('dterm').hidden = !R.shell; $('snd').hidden = !!p.temp; $('lock').hidden = !r.lock; lockUp(); awake();
   s.addEventListener('close', e => { if (S !== s) return; S = null; helpers.forEach(h => h.close()); helpers = []; if (bye) return; if (e.detail === 'tampered') return state(tr('已断开：收到的数据被改动过'), tr('可能有人在线路上动手脚。请换一台中继，或换个网络再试。'), [home]); if (p.temp) return state(tr('协助已经结束'), '', [home]); again(tr('连接断开了')); });
   state(tr('正在打开 {0} 的画面…', p.name)); if (s.held) s.held.splice(0).forEach(onmsg); else { s.signal({ t: 'desktop' }); hello(); } if (snd.on) send({ t: 'sound', on: true });
   setTimeout(() => { if (!p.temp && S === s && ![...s.paths.values()].some(x => x.kind === 'direct')) viaOwn(true); }, 8000);
@@ -160,7 +170,14 @@ function desk(s, r, p) {
   $('kbd').hidden = $('gest').hidden = !touch || !!R.view; room();
 }
 function again(why) { tries++; const n = Math.min(1 + tries, 8); state(why, tr('{0} 秒后自动重连', n), [[tr('立即重连'), () => connect(now), 1], home]); retryT = setTimeout(() => connect(now), n * 1000); }
-function leave() { bye = true; connect.id = null; sound(false); clearTimeout(retryT); tries = 0; const s = S; S = null; s?.close(); helpers.forEach(h => h.close()); helpers = []; scr.close(); $('view').hidden = true; $('panel').hidden = true; $('home').hidden = false; look(); if (document.fullscreenElement) document.exitFullscreen(); }
+/* 离开时锁屏，按电脑记住 */
+const lockUp = () => { $('lock').setAttribute('aria-pressed', !!now?.lock); if (R.lock) S?.signal({ t: 'lock', on: !!now?.lock }); };
+/* 看着画面时，手机和笔记本不要自己熄屏 */
+let lit = null; const awake = async () => { try { if (S && !document.hidden) { if (!lit || lit.released) lit = await navigator.wakeLock?.request('screen'); if (!S) awake(); } else { const l = lit; lit = null; await l?.release(); } } catch { } };
+document.addEventListener('visibilitychange', () => awake());
+/* 全屏时，Alt+Tab、Win 这些平时被系统拿走的键也发给远程。Chrome 和 Edge 支持，会提示长按 Esc 退出 */
+document.addEventListener('fullscreenchange', () => document.fullscreenElement ? navigator.keyboard?.lock?.().catch(() => { }) : navigator.keyboard?.unlock?.());
+function leave() { bye = true; connect.id = null; sound(false); clearTimeout(retryT); tries = 0; const s = S; S = null; if (s && R.lock && now?.lock) { s.signal({ t: 'bye' }); setTimeout(() => s.close(), 300); } else s?.close(); awake(); helpers.forEach(h => h.close()); helpers = []; scr.close(); $('view').hidden = true; $('panel').hidden = true; $('home').hidden = false; look(); if (document.fullscreenElement) document.exitFullscreen(); }
 
 /* 借自己另一台电脑的网络。只在直连不通时自动试，也可以手动试 */
 async function viaOwn(auto) {
@@ -176,7 +193,7 @@ function lines() {
   $('panel').replaceChildren(el('p', { textContent: save > 0 ? tr('现在走「{0}」，比经中继快 {1} ms。', LINE[c.kind], save) : tr('现在走「{0}」。', LINE[c.kind]) }), el('table', {}, ...ps.map(p => el('tr', { className: p === c ? 'on' : '' }, el('td', { textContent: LINE[p.kind] + (p.url ? ' · ' + new URL(p.url).host : '') + (p.to ? ' → ' + new URL(p.to).host : '') }), el('td', { textContent: p.rtt ? Math.round(p.rtt) + ' ms' : tr('正在测') })))), el('button', { textContent: tr('试试经我的另一台电脑'), hidden: !!now?.temp, onclick: () => viaOwn(false) }));
 }
 function panel(k, fill) { const p = $('panel'); if (!p.hidden && p.dataset.k === k) { p.hidden = true; return; } p.dataset.k = k; p.hidden = false; $('line').setAttribute('aria-expanded', k === 'line'); fill(); }
-$('line').onclick = () => panel('line', lines); $('bye').onclick = () => { state(); leave(); }; $('fs').onclick = () => document.fullscreenElement ? document.exitFullscreen() : $('view').requestFullscreen?.().catch(() => { });
+$('line').onclick = () => panel('line', lines); $('bye').onclick = () => { state(); leave(); }; $('lock').onclick = () => { now.lock = !now.lock; lockUp(); put('pcs', pcs); toast(now.lock ? tr('断开时会锁上那台电脑；掉线一分钟没接上，也会锁') : tr('断开后不锁屏')); }; $('fs').onclick = () => document.fullscreenElement ? document.exitFullscreen() : $('view').requestFullscreen?.().catch(() => { });
 $('q').onclick = () => panel('q', () => $('panel').replaceChildren(el('p', { textContent: tr('画质') }), el('div', { className: 'row' }, ...[['saver', tr('省流量')], ['balanced', tr('均衡')], ['sharp', tr('清晰')]].map(([v, t]) => el('button', { textContent: t, className: v === tier ? 'pri' : '', onclick: () => { tier = v; localStorage.setItem('hop_tier', v); send({ t: 'set', tier }); $('panel').hidden = true; } })))));
 $('dfiles').onclick = () => sheet(now, 'files'); $('dterm').onclick = () => sheet(now, 'shell');
 const snd = new Sound(); snd.on = false; snd.onblocked = () => { if (!snd.told) { snd.told = 1; toast(tr('点一下画面就有声音')); } };

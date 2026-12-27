@@ -2,6 +2,8 @@
 
 package desk
 
+import "errors"
+
 func getClipboard() string                  { return "" }
 func setClipboard(string)                   {}
 func getClipboardImage() []byte             { return nil }
@@ -12,3 +14,9 @@ func useDesktopEnv()                        {}
 func Notify(title, msg string, urgent bool) {}
 
 func shut() bool { return false }
+
+// CanLock 能不能替人锁屏，锁了以后还能远程进来解锁
+func CanLock() bool { return false }
+
+// Lock 锁屏
+func Lock() error { return errors.ErrUnsupported }
