@@ -1,0 +1,71 @@
+# 在真的 Windows、Mac 和 Linux 系统上，用不同的浏览器内核试跑
+name: 试跑
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['cmd/**', 'internal/**', 'web/**', 'mac/**', 'build.sh', 'go.*', 'test/smoke.mjs', '.github/workflows/try.yml']
+permissions:
+  contents: read
+concurrency:
+  group: try-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with: { go-version: '1.27.x', check-latest: true }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            deps/windows
+            deps/mac-arm64
+            deps/mac-amd64
+          key: deps-${{ hashFiles('build.sh', 'mac/stubs.py') }}
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends gcc pkg-config cmake make nasm git curl g++-mingw-w64-x86-64-posix libaom-dev libvpx-dev libopus-dev libx11-dev libxext-dev libxtst-dev libxfixes-dev libxdamage-dev libxrandr-dev python3-venv
+      - run: python3 -m venv /tmp/zig && /tmp/zig/bin/pip install -q ziglang==0.17.1
+      - run: for t in linux windows mac-arm64 mac-amd64; do ./build.sh $t; done
+        env: { ZIG: /tmp/zig/bin/python -m ziglang }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with: { name: dist, path: dist, retention-days: 7 }
+  try:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, file: hophome-windows-amd64.exe, browser: chromium }
+          - { os: windows-2025, file: hophome-windows-amd64.exe, browser: firefox }
+          - { os: macos-15, file: hophome-mac-arm64, browser: chromium }
+          - { os: macos-15, file: hophome-mac-arm64, browser: webkit }
+          - { os: ubuntu-24.04, file: hophome-linux-amd64, browser: firefox }
+          - { os: ubuntu-24.04, file: hophome-linux-amd64, browser: webkit }
+    name: ${{ matrix.os }} · ${{ matrix.browser }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: matrix.browser == 'chromium'
+        with: { go-version: '1.27.x', check-latest: true }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { name: dist, path: dist }
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends xvfb xterm xclip xdotool libaom3 libvpx9 libopus0 libxtst6 libxdamage1 libxrandr2 libxfixes3 pulseaudio-utils
+      - run: mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw" && npm init -y >/dev/null && npm i --silent playwright@1.63.0 && npx playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} ${{ matrix.browser }}
+      - if: matrix.browser == 'chromium'
+        run: CGO_ENABLED=0 go test $(go list ./internal/... | grep -v "/desk$\|/codec$") # 这两个要用编码库，在检查里测
+      - run: |
+          export NODE_PATH="$RUNNER_TEMP/pw/node_modules"; chmod +x dist/*
+          if [ "$RUNNER_OS" = Linux ]; then export DISPLAY=:75 HOP_KEEP_DISPLAY=1; Xvfb :75 -screen 0 1280x800x24 -ac >/dev/null 2>&1 & sleep 2; xterm -bg blue & fi
+          sleep 1; node test/smoke.mjs "dist/${{ matrix.file }}" shots
+        if: always()
+        env: { BROWSER: '${{ matrix.browser }}', INSTALL: '1' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with: { name: 'shots-${{ matrix.os }}-${{ matrix.browser }}', path: shots, retention-days: 7, if-no-files-found: ignore }
