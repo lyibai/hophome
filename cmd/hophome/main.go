@@ -68,6 +68,9 @@ func main() {
 	} else {
 		d = filepath.Join(d, "hophome")
 	}
+	if s := systemDir(); s != "" { // 装成了 Windows 系统服务
+		d = s
+	}
 	st := &host.Store{Dir: d}
 	desk.Keep(d)
 	code := 0
@@ -163,6 +166,17 @@ func run(cmd string, args []string, st *host.Store) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	switch cmd {
+	case "helper":
+		return runHelper(ctx)
+	case "service":
+		return runService()
+	case "open", "relay", "list", "release", "version", "-version", "--version", "-h", "-help", "--help":
+	default:
+		if err := needAdmin(); err != nil {
+			return err
+		}
+	}
+	switch cmd {
 	case "setup":
 		return setup(fs, args, st)
 	case "run":
@@ -203,7 +217,28 @@ func run(cmd string, args []string, st *host.Store) error {
 		}
 		return h.Run(ctx)
 	case "install":
+		sys := fs.Bool("system", false, say.T("装成 Windows 系统服务，锁屏、登录界面和管理员确认窗口也能操作；要用管理员身份运行"))
+		from := fs.String("from", "", say.T("和 -system 一起用：从哪个目录搬原来的设置。换了管理员账号运行时才需要"))
 		fs.Parse(args)
+		if *sys {
+			if err := installSystem(ctx, st, *from); err != nil {
+				return err
+			}
+			n := &host.Store{Dir: systemDir()}
+			c, err := n.Load()
+			if err != nil {
+				return err
+			}
+			fmt.Println(say.T("已装成系统服务并开始运行，开机就能连上，不用先登录。以后查看设备、配对和改设置，都要用管理员身份运行"))
+			if len(c.Devices) == 0 {
+				return invite(ctx, n, false)
+			}
+			fmt.Println(say.T("下面这些设备能操作这台电脑，包括替人点管理员确认窗口。不认识的请马上用 hophome remove 移除："))
+			return run("devices", nil, n)
+		}
+		if systemDir() != "" {
+			return errors.New("已经装成系统服务了。想换回普通方式，请先运行：hophome uninstall")
+		}
 		c, err := st.Load()
 		if err != nil {
 			return errors.New("还没有设置，请先运行：hophome setup")
@@ -227,6 +262,13 @@ func run(cmd string, args []string, st *host.Store) error {
 	case "uninstall":
 		purge := fs.Bool("purge", false, say.T("连同身份、配对记录和连接记录一起删除"))
 		fs.Parse(args)
+		if systemDir() != "" {
+			if err := uninstallSystem(*purge); err != nil {
+				return err
+			}
+			fmt.Println(say.T("已移除"))
+			return nil
+		}
 		if err := uninstall(st); err != nil {
 			return err
 		}

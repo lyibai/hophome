@@ -29,6 +29,10 @@ jobs:
       - run: python3 -m venv /tmp/zig && /tmp/zig/bin/pip install -q ziglang==0.17.1
       - run: for t in linux relay windows mac-arm64 mac-amd64; do ./build.sh $t; done
         env: { ZIG: /tmp/zig/bin/python -m ziglang }
+      - name: 发布步骤空跑，用一次性的密钥签名，不发布
+        run: |
+          k=$RUNNER_TEMP/test.key; d=$RUNNER_TEMP/rel; h=dist/hophome-relay-linux-amd64; cp -r dist "$d"; (cd "$d" && sha256sum * > SHA256SUMS && sha256sum -c --quiet SHA256SUMS)
+          $h list keygen -out "$k"; $h release -key "$k" -version v0.0.1 "$d"; test -s "$d/release.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with: { name: dist, path: dist, retention-days: 7 }
   try:
@@ -41,6 +45,7 @@ jobs:
           - { os: windows-2025, file: hophome-windows-amd64.exe, browser: firefox }
           - { os: macos-15, file: hophome-mac-arm64, browser: chromium }
           - { os: macos-15, file: hophome-mac-arm64, browser: webkit }
+          - { os: macos-15-intel, file: hophome-mac-amd64, browser: chromium }
           - { os: ubuntu-24.04, file: hophome-linux-amd64, browser: chromium }
           - { os: ubuntu-24.04, file: hophome-linux-amd64, browser: firefox }
           - { os: ubuntu-24.04, file: hophome-linux-amd64, browser: webkit }
@@ -67,6 +72,9 @@ jobs:
           sleep 1; node test/smoke.mjs "dist/${{ matrix.file }}" shots
         if: always()
         env: { BROWSER: '${{ matrix.browser }}', INSTALL: '1' }
+      - if: always() && runner.os == 'Windows' && matrix.browser == 'chromium'
+        name: 装成系统服务
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node test/system.mjs "dist/${{ matrix.file }}" shots-system
       - name: 查不到公网地址时也能直连
         if: always() && matrix.browser == 'chromium'
         run: |

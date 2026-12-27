@@ -85,7 +85,7 @@ type host struct {
 // 刚来不久的设备额度低一些，免得有人不停换身份来占位子
 const (
 	fresh    = time.Hour // 来了这么久就不算新
-	freshMax = 3         // 新设备同时的会话数：画面、文件、终端各一个
+	freshMax = 6         // 新设备同时的会话数：够两台设备各开画面、文件和终端
 	seenMax  = 50_000
 )
 
