@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with: { go-version: '1.27.x' } # 用打了最新安全补丁的版本；go.mod 里写的是最低要求
+        with: { go-version: '1.27.x', check-latest: true } # 用打了最新安全补丁的版本；go.mod 里写的是最低要求
       - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends gcc pkg-config libaom-dev libvpx-dev libopus-dev libx11-dev libxext-dev libxtst-dev libxfixes-dev libxdamage-dev libxrandr-dev
       - run: test -z "$(gofmt -l cmd internal web)"
       - run: go vet ./...
