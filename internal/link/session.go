@@ -47,6 +47,7 @@ type path struct {
 	proved bool // 收到过这条线路上解得开的帧，说明另一头确实是对方
 	seen   time.Time
 	rtt    time.Duration
+	low    lowest // 近来最短的往返：不含排队，可以当作线路本身的长度
 }
 
 func (p *path) stop() { p.once.Do(func() { close(p.done); p.p.Close() }) }
@@ -363,7 +364,11 @@ func (s *Session) recv(x *path, b []byte) {
 		}
 		return
 	}
-	x.seen, x.proved = time.Now(), true
+	if x.seen = time.Now(); !x.proved {
+		if x.proved = true; !s.lead { // 早点测出往返时间，发画面时要靠它估算带宽
+			s.pingLocked(x)
+		}
+	}
 	s.pOnce.Do(func() { close(s.proved) })
 	if kind == e2e.Ctl {
 		if s.replays.fresh(seq) {
@@ -428,6 +433,7 @@ func (s *Session) ctl(x *path, p []byte) {
 				x.rtt = d
 			}
 			x.rtt = (x.rtt*3 + d) / 4
+			x.low.add(d, time.Now())
 		}
 	case len(p) == 9 && p[0] == opAck:
 		n := binary.BigEndian.Uint64(p[1:])
@@ -445,6 +451,37 @@ func (s *Session) ctl(x *path, p []byte) {
 	case len(p) == 2 && p[0] == opUse && p[1] == x.id && !s.lead:
 		s.switchLocked(x)
 	}
+}
+
+// RTT 正在用的线路本身的往返时间，不含排队；还没测出来时是 0
+func (s *Session) RTT() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cur == nil {
+		return 0
+	}
+	return s.cur.low.get()
+}
+
+// lowest 最近半分钟到一分钟里的最小值
+type lowest struct {
+	now, old time.Duration
+	since    time.Time
+}
+
+func (l *lowest) add(d time.Duration, t time.Time) {
+	if t.Sub(l.since) > 30*time.Second {
+		l.old, l.now, l.since = l.now, 0, t
+	}
+	if l.now == 0 || d < l.now {
+		l.now = d
+	}
+}
+func (l *lowest) get() time.Duration {
+	if l.now == 0 || l.old != 0 && l.old < l.now {
+		return l.old
+	}
+	return l.now
 }
 
 // Path 正在用的线路和实测往返时间

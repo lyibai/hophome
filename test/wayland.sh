@@ -5,7 +5,7 @@
 set -e
 if [ -z "$HOP_WL" ]; then export HOP_WL=1; exec dbus-run-session -- "$0" "$@"; fi
 export XDG_RUNTIME_DIR=$(mktemp -d) XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME WAYLAND_DISPLAY=hop-0 WLOG=${WLOG:-/dev/null}
-unset DISPLAY; chmod 700 "$XDG_RUNTIME_DIR"; trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$XDG_RUNTIME_DIR" 2>/dev/null' EXIT
+unset DISPLAY; chmod 700 "$XDG_RUNTIME_DIR"; trap 'r=$?; set +e; kill $(jobs -p) 2>/dev/null; rm -rf "$XDG_RUNTIME_DIR" 2>/dev/null; exit $r' EXIT
 pipewire >"$WLOG" 2>&1 & for i in $(seq 40); do [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && break; sleep .2; done; sleep 1; wireplumber >>"$WLOG" 2>&1 &
 gsettings set org.gnome.desktop.interface enable-animations false; gsettings set org.gnome.shell welcome-dialog-last-shown-version 99
 # --unsafe-mode 让测试能代替人去点授权窗口、查鼠标在哪里

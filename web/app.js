@@ -33,10 +33,10 @@ function list() {
 const forget = p => state(tr('移除 {0}？', p.name), tr('只是让这个浏览器忘记它。要让这台设备以后连不上，请在那台电脑或另一台设备上移除它。'), [[tr('移除'), async () => { pcs = pcs.filter(x => x !== p); await put('pcs', pcs); state(); list(); }], [tr('取消'), () => state(), 1]]);
 
 /* 连上一台电脑：先试存下的中继，都找不到时再按名单找 */
-async function reach(p, mode = CONNECT, psk = null) {
+async function reach(p, mode = CONNECT, psk = null, early) {
   const go = r => dial(r, p.m, mode, me, unb64(p.k), psk, myName()); let c;
   try { c = await go(p.r); } catch (e) { if (!p.l?.length) throw e; const r = (await find(p.l, p.m).catch(() => [])).filter(x => !p.r.includes(x)); if (!r.length) throw e; c = await go(r); }
-  const R = await ready(c.s); if (c.s.dead) throw new Error(tr('连接断开了，请重试'));
+  const got = ready(c.s); early?.(c.s); const R = await got; if (c.s.dead) throw new Error(tr('连接断开了，请重试'));
   Object.assign(p, { name: R.name || c.info.name || p.name || tr('我的电脑'), view: R.view, no: ['files', 'shell'].filter(k => R[k] === false) }); if (R.relays?.length) p.r = R.relays; p.l = R.lists;
   if (pcs.includes(p)) { await put('pcs', pcs); list(); } upkeep(c.s, R, p); return { s: c.s, R };
 }
@@ -88,16 +88,18 @@ const ready = s => new Promise((ok, no) => { s.addEventListener('signal', e => e
 
 /* ---- 远程桌面 ---- */
 let S = null, R = {}, now = null, scr, info = {}, tries = 0, bye = true, bad = [], tier = localStorage.getItem('hop_tier') || 'balanced', shapes = {}, shape = null, rpos = { x: 0, y: 0 }, helpers = [], retryT;
-const send = m => S?.send(new Uint8Array([2, ...enc.encode(JSON.stringify(m))]));
+const send = (m, s = S) => s?.send(new Uint8Array([2, ...enc.encode(JSON.stringify(m))]));
 async function connect(p) {
   clearTimeout(retryT); now = p; bye = false; state(tr('正在连接 {0}…', p.name)); const mine = connect.id = {}; let c;
-  try { c = await reach(p); if (connect.id !== mine || bye) return c.s.close(); } catch (e) { if (connect.id !== mine || bye) return; if (tries && tries < 8 && !e.final) return again(line(e.message)); return state(tr('连接没有成功'), line(e.message), [[tr('重试'), () => connect(p), 1], home]); }
+  try { c = await reach(p, CONNECT, null, begin); if (connect.id !== mine || bye) return c.s.close(); } catch (e) { if (connect.id !== mine || bye) return; if (tries && tries < 8 && !e.final) return again(line(e.message)); return state(tr('连接没有成功'), line(e.message), [[tr('重试'), () => connect(p), 1], home]); }
   desk(c.s, c.R, p);
 }
+/* 不等电脑先介绍自己就要画面，少等一个来回，离得远时能感觉到。画面可能先到，先存着 */
+function begin(s) { s.held = []; s.onmessage = b => s.held.push(b); s.signal({ t: 'desktop' }); hello(s); }
 function desk(s, r, p) {
   info = {}; shapes = {}; shape = null; S = s; R = r; $('home').hidden = true; $('view').hidden = false; s.onmessage = onmsg; s.addEventListener('paths', lines); $('dfiles').hidden = !R.files; $('dterm').hidden = !R.shell; $('snd').hidden = !!p.temp;
   s.addEventListener('close', e => { if (S !== s) return; S = null; helpers.forEach(h => h.close()); helpers = []; if (bye) return; if (e.detail === 'tampered') return state(tr('已断开：收到的数据被改动过'), tr('可能有人在线路上动手脚。请换一台中继，或换个网络再试。'), [home]); if (p.temp) return state(tr('协助已经结束'), '', [home]); again(tr('连接断开了')); });
-  state(tr('正在打开 {0} 的画面…', p.name)); s.signal({ t: 'desktop' }); hello(); if (snd.on) send({ t: 'sound', on: true });
+  state(tr('正在打开 {0} 的画面…', p.name)); if (s.held) s.held.splice(0).forEach(onmsg); else { s.signal({ t: 'desktop' }); hello(); } if (snd.on) send({ t: 'sound', on: true });
   setTimeout(() => { if (!p.temp && S === s && ![...s.paths.values()].some(x => x.kind === 'direct')) viaOwn(true); }, 8000);
   $('ime').focus({ preventScroll: true });
 }
@@ -125,9 +127,9 @@ const snd = new Sound(); snd.on = false; snd.onblocked = () => { if (!snd.told) 
 async function sound(on) { snd.on = on; $('snd').setAttribute('aria-pressed', on); if (!on) { snd.stop(); return send({ t: 'sound', on }); } snd.told = 0; snd.start(); if (!('AudioDecoder' in window) && !await Sound.soft()) { toast(tr('这个浏览器放不了声音')); return sound(false); } send({ t: 'sound', on }); }
 $('snd').onclick = () => sound(!snd.on); $('disp').onclick = () => { const n = info.displays.length, i = info.display + 1 >= n ? 0 : info.display + 1; send({ t: 'display', i }); };
 
-async function hello() {
+async function hello(s = S) {
   let L = (await Screen.codecs()).filter(c => !bad.includes(c)); if (!Screen.hw && L[0] === 'av1-420' && ((tier !== 'saver' && L.includes('vp9-444')) || !await scr.prep())) L = L.slice(1);
-  send({ t: 'hello', codecs: L, soft: !Screen.hw && L[0] === 'av1-420', tier, fps: 30 });
+  send({ t: 'hello', codecs: L, soft: !Screen.hw && L[0] === 'av1-420', tier, fps: 30 }, s);
 }
 let kf = 0; const askKey = () => { if (Date.now() - kf > 600) { kf = Date.now(); send({ t: 'kf' }); } };
 function onmsg(b) {

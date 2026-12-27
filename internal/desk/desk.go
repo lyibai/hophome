@@ -25,6 +25,9 @@ type Conn interface {
 	Recv(context.Context) ([]byte, error)
 }
 
+// Line 知道线路往返时间的通道
+type Line interface{ RTT() time.Duration }
+
 // Opts 被远程的电脑自己决定的权限，操作端改不了
 type Opts struct {
 	ViewOnly bool
@@ -50,9 +53,9 @@ type desktop struct {
 	mu      sync.Mutex
 	flight  map[uint32]sent
 	fbytes  int
-	minRTT  time.Duration
-	lastAck time.Time
+	ackRTT  [2]time.Duration // 从发出一帧到对方画好，这十秒和上十秒里最短的
 	rttAt   time.Time
+	lastAck time.Time
 	bw      float64 // 字节/秒，链路带宽估计
 	wake    chan struct{}
 	want    string // 期望编码
@@ -116,7 +119,7 @@ func Run(ctx context.Context, conn Conn, o Opts) {
 	defer platform.End()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	d := &desktop{conn: conn, ctx: ctx, opts: o, flight: map[uint32]sent{}, wake: make(chan struct{}, 1), tier: "balanced", fps: 30, pressed: map[string]bool{}, minRTT: 80 * time.Millisecond, bw: 400_000}
+	d := &desktop{conn: conn, ctx: ctx, opts: o, flight: map[uint32]sent{}, wake: make(chan struct{}, 1), tier: "balanced", fps: 30, pressed: map[string]bool{}, bw: 400_000}
 	hello, inq, idone := make(chan struct{}), make(chan map[string]any, 1024), make(chan struct{})
 	go func() { d.inputLoop(inq); close(idone) }()
 	go func() {

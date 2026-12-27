@@ -134,9 +134,11 @@ Mac 第一次使用要在「系统设置 → 隐私与安全性」里允许录�
 go test -race ./...
 node test/say.mjs && node test/roster.mjs
 go build -o /tmp/hophome ./cmd/hophome && node test/e2e.mjs /tmp/hophome
+node test/slow.mjs /tmp/hophome                      # 在模拟的慢网络里量速度，只供前后比较
+HOP_FAR=1 go test ./internal/link -run 'TestFar$' -v  # 同上，量有丢包的直连
 ```
 
-最后一条会开两台真的中继、两台有虚拟屏幕的「电脑」和真的浏览器，从配对一直走到移除设备和临时帮忙。需要 Xvfb、xterm、xclip、xdotool、pulseaudio 和 Playwright。
+`test/e2e.mjs` 会开两台真的中继、两台有虚拟屏幕的「电脑」和真的浏览器，从配对一直走到移除设备和临时帮忙。需要 Xvfb、xterm、xclip、xdotool、pulseaudio 和 Playwright。
 
 想在自己的 Windows、Mac 或 Linux 电脑上快速试一遍，用下面这条。它会短暂移动鼠标、打字，并改动剪贴板：
 

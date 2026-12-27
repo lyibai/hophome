@@ -45,7 +45,6 @@ func Pump(ctx context.Context, ws *websocket.Conn, recv func([]byte), gone func(
 
 const (
 	highWater = 1 << 20
-	lowWater  = 256 << 10
 	frameMax  = 64 << 10
 )
 
@@ -53,7 +52,8 @@ type dcPipe struct {
 	pc   *webrtc.PeerConnection
 	dc   *webrtc.DataChannel
 	raw  datachannel.ReadWriteCloser
-	low  chan struct{}
+	wmu  sync.Mutex
+	pace pace
 	done chan struct{}
 	once sync.Once
 }
@@ -67,16 +67,25 @@ func (n *Net) newPC(stun []string) (*webrtc.PeerConnection, error) {
 }
 
 func (p *dcPipe) Write(b []byte) error {
-	for p.dc.BufferedAmount() > highWater {
+	p.wmu.Lock()
+	defer p.wmu.Unlock()
+	left, since := p.dc.BufferedAmount(), time.Now()
+	for ; left > highWater || !p.pace.room(left, len(b), time.Now()); time.Sleep(2 * time.Millisecond) {
 		select {
-		case <-p.low:
 		case <-p.done:
 			return ErrClosed
-		case <-time.After(20 * time.Second):
+		default:
+		}
+		n := p.dc.BufferedAmount()
+		if n < left {
+			since = time.Now()
+		}
+		if left = n; time.Since(since) > 20*time.Second {
 			return errors.New("线路堵住了")
 		}
 	}
 	_, err := p.raw.Write(b)
+	p.pace.wrote(len(b), time.Now())
 	return err
 }
 func (p *dcPipe) Close() { p.once.Do(func() { close(p.done); go p.pc.Close() }) }
@@ -95,14 +104,7 @@ func (p *dcPipe) pump(recv func([]byte), gone func()) {
 
 // open 数据通道通了以后交给 f；断了会自动关掉
 func open(pc *webrtc.PeerConnection, dc *webrtc.DataChannel, f func(*dcPipe)) {
-	p := &dcPipe{pc: pc, dc: dc, low: make(chan struct{}, 1), done: make(chan struct{})}
-	dc.SetBufferedAmountLowThreshold(lowWater)
-	dc.OnBufferedAmountLow(func() {
-		select {
-		case p.low <- struct{}{}:
-		default:
-		}
-	})
+	p := &dcPipe{pc: pc, dc: dc, done: make(chan struct{})}
 	dc.OnOpen(func() {
 		raw, err := dc.Detach()
 		if err != nil {

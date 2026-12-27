@@ -31,7 +31,10 @@ type Net struct {
 func (n *Net) make() *webrtc.API {
 	n.once.Do(func() {
 		var e webrtc.SettingEngine
-		e.DetachDataChannels() // 自己读写，读得慢时对方会自动放慢
+		e.DetachDataChannels()                 // 自己读写，读得慢时对方会自动放慢
+		e.SetSCTPMinCwnd(highWater)            // 不用它自带的减速办法，发多快由 pace 决定
+		e.SetSCTPMaxReceiveBufferSize(8 << 20) // 丢了一个包时，后面到的要先放着；放不下，对方就只能一个个地补
+		e.SetSCTPFastRtxWnd(64 << 10)
 		if n.set != nil {
 			n.set(&e)
 		}

@@ -29,11 +29,14 @@ func (d *desktop) ack(seq uint32) {
 		delete(d.flight, seq)
 		d.fbytes -= s.bytes
 		rtt := now.Sub(s.at)
-		if rtt < d.minRTT || (now.Sub(d.rttAt) > 30*time.Second && len(d.flight) == 0) {
-			d.minRTT, d.rttAt = max(rtt, time.Millisecond), now
+		if now.Sub(d.rttAt) > 10*time.Second {
+			d.ackRTT, d.rttAt = [2]time.Duration{0, d.ackRTT[0]}, now
+		}
+		if s.bytes < 3000 && (d.ackRTT[0] == 0 || rtt < d.ackRTT[0]) { // 大的帧本身要传一阵，算进来会把带宽估高
+			d.ackRTT[0] = max(rtt, time.Millisecond)
 		}
 		// 瓶颈带宽 = 这一帧的字节数 ÷ 它独占链路的时间；链路开始传它的时刻 = max(上一帧确认, 发送+最小往返)
-		start := s.at.Add(d.minRTT)
+		start := s.at.Add(d.rtt())
 		if d.lastAck.After(start) {
 			start = d.lastAck
 		}
@@ -53,6 +56,27 @@ func (d *desktop) ack(seq uint32) {
 	}
 }
 
+// rtt 一帧除去传输本身要多久才有回音：线路的往返，加上对方解码和画出来。
+// 不能定死一个数：估小了，远处的电脑会被当成带宽很小；估大了，路上会排起长队
+func (d *desktop) rtt() time.Duration {
+	r := d.ackRTT[0]
+	if o := d.ackRTT[1]; r == 0 || o != 0 && o < r {
+		r = o
+	}
+	if l, ok := d.conn.(Line); ok {
+		if v := l.RTT(); v > 0 { // 刚换线路时，以前量到的不算数
+			if r == 0 {
+				r = v + 10*time.Millisecond
+			}
+			r = max(v, min(r, v+v/4+40*time.Millisecond))
+		}
+	}
+	if r == 0 {
+		return 80 * time.Millisecond
+	}
+	return r
+}
+
 func (d *desktop) canSend() bool {
 	if d.hidden {
 		return false
@@ -66,8 +90,9 @@ func (d *desktop) canSend() bool {
 			return true
 		}
 	}
-	bdp := d.bw*d.minRTT.Seconds()*1.1 + math.Min(math.Max(d.bw*0.05, 3_000), 48_000)
-	return len(d.flight) < 12 && float64(d.fbytes) < bdp
+	rtt := d.rtt()
+	bdp := d.bw*rtt.Seconds()*1.1 + math.Min(math.Max(d.bw*0.05, 3_000), 48_000)
+	return len(d.flight) < max(12, int(rtt.Seconds()*float64(d.fps)*1.5)) && float64(d.fbytes) < bdp
 }
 
 func clampi(v, lo, hi int) int { return max(lo, min(hi, v)) }
