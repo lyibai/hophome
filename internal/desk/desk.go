@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"math"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -38,9 +39,10 @@ type sent struct {
 }
 
 type desktop struct {
-	conn Conn
-	ctx  context.Context
-	opts Opts
+	pasted atomic.Pointer[string] // 操作者刚送来的剪贴板文字
+	conn   Conn
+	ctx    context.Context
+	opts   Opts
 
 	keyed   atomic.Int64 // 上次按键（毫秒）
 	mu      sync.Mutex
@@ -182,6 +184,7 @@ func (d *desktop) handle(m map[string]any, inq chan map[string]any) bool {
 		d.setSound(m["on"] == true)
 	case "clip":
 		if s := str(m["s"]); !d.opts.ViewOnly && !d.opts.NoClip && len(s) < 1<<20 {
+			d.pasted.Store(&s)
 			setClipboard(s)
 		}
 	case "mm", "mb", "wheel", "key", "text", "up":
@@ -293,6 +296,10 @@ func (d *desktop) clipLoop() {
 			continue
 		}
 		if t := getClipboard(); t != "" {
+			p := d.pasted.Swap(nil)
+			if p != nil && strings.ReplaceAll(*p, "\r", "") == strings.ReplaceAll(t, "\r", "") {
+				continue // 是操作者刚送来的，不用再送回去
+			}
 			if len(t) < 1<<20 {
 				d.json(map[string]any{"t": "clip", "s": t})
 			}

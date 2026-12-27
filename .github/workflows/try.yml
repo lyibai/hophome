@@ -59,7 +59,7 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends xvfb xterm xclip xdotool libaom3 libvpx9 libopus0 libxtst6 libxdamage1 libxrandr2 libxfixes3 pulseaudio-utils
       - run: mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw" && npm init -y >/dev/null && npm i --silent playwright@1.63.0 && npx playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} ${{ matrix.browser }}
       - if: matrix.browser == 'chromium'
-        run: CGO_ENABLED=0 go test $(go list ./internal/... | grep -v "/desk$\|/codec$") # 这两个要用编码库，在检查里测
+        run: CGO_ENABLED=0 go test $(go list ./internal/... | grep -Ev "/(desk|codec)$") # 这两个要用编码库，在检查里测
       - run: |
           export NODE_PATH="$RUNNER_TEMP/pw/node_modules"; chmod +x dist/*
           if [ "$RUNNER_OS" = Linux ]; then export DISPLAY=:75 HOP_KEEP_DISPLAY=1; Xvfb :75 -screen 0 1280x800x24 -ac >/dev/null 2>&1 & sleep 2; xterm -bg blue & fi

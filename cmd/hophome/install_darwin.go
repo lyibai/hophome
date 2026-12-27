@@ -50,7 +50,7 @@ func install(st *host.Store) (string, error) {
 	if err = copySelf(exe); err != nil {
 		return "", err
 	}
-	info := plist("<key>CFBundleIdentifier</key><string>" + label + "</string><key>CFBundleName</key><string>HopHome</string><key>CFBundleExecutable</key><string>hophome</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>" + esc(strings.TrimPrefix(Version, "v")) + "</string><key>LSUIElement</key><true/><key>LSMinimumSystemVersion</key><string>13.0</string>")
+	info := plist("<key>CFBundleIdentifier</key><string>" + label + "</string><key>CFBundleName</key><string>HopHome</string><key>CFBundleExecutable</key><string>hophome</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>" + esc(strings.TrimPrefix(Version, "v")) + "</string><key>LSUIElement</key><true/><key>NSLocalNetworkUsageDescription</key><string>" + say.T("在同一个网络里时直接连接，不经过中继") + "</string><key>LSMinimumSystemVersion</key><string>13.0</string>")
 	if err = os.WriteFile(filepath.Join(app, "Contents", "Info.plist"), info, 0o644); err != nil {
 		return "", err
 	}
@@ -60,7 +60,11 @@ func install(st *host.Store) (string, error) {
 	if err = os.MkdirAll(filepath.Dir(agent), 0o755); err != nil {
 		return "", err
 	}
-	a := plist("<key>Label</key><string>" + label + "</string><key>ProgramArguments</key><array><string>" + esc(exe) + "</string><string>run</string><string>-background</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>LimitLoadToSessionType</key><string>Aqua</string>")
+	env := ""
+	if v := os.Getenv("HOPHOME_DIR"); v != "" { // 后台运行时也用同一份配置
+		env = "<key>EnvironmentVariables</key><dict><key>HOPHOME_DIR</key><string>" + esc(st.Dir) + "</string></dict>"
+	}
+	a := plist("<key>Label</key><string>" + label + "</string><key>ProgramArguments</key><array><string>" + esc(exe) + "</string><string>run</string><string>-background</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>LimitLoadToSessionType</key><string>Aqua</string>" + env)
 	if err = os.WriteFile(agent, a, 0o644); err != nil {
 		return "", err
 	}

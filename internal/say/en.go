@@ -242,4 +242,5 @@ var en = map[string]string{
 	"中继没有装成服务":         "The relay is not installed as a service",
 	"现在用的是 Wayland 桌面，还不支持。请在登录界面改选 X11（Xorg）": "This is a Wayland desktop, which is not supported yet. Choose X11 (Xorg) on the login screen",
 	"只有 Linux 服务器可以装成服务":                       "Only a Linux server can install it as a service",
+	"在同一个网络里时直接连接，不经过中继":                       "Connects directly, without a relay, when both devices are on the same network",
 }

@@ -55,19 +55,20 @@ type router interface {
 
 const lease = 2 * time.Hour
 
-func routers(ctx context.Context) (rs []router, locs []*url.URL) {
-	a, _, _ := internetgateway2.NewWANIPConnection2ClientsCtx(ctx)
+func routers(ctx context.Context) (rs []router, locs []*url.URL, err error) {
+	a, _, e1 := internetgateway2.NewWANIPConnection2ClientsCtx(ctx)
 	for _, c := range a {
 		rs, locs = append(rs, c), append(locs, c.Location)
 	}
-	b, _, _ := internetgateway2.NewWANIPConnection1ClientsCtx(ctx)
+	b, _, e2 := internetgateway2.NewWANIPConnection1ClientsCtx(ctx)
 	for _, c := range b {
 		rs, locs = append(rs, c), append(locs, c.Location)
 	}
-	p, _, _ := internetgateway2.NewWANPPPConnection1ClientsCtx(ctx)
+	p, _, e3 := internetgateway2.NewWANPPPConnection1ClientsCtx(ctx)
 	for _, c := range p {
 		rs, locs = append(rs, c), append(locs, c.Location)
 	}
+	err = errors.Join(e1, e2, e3)
 	return
 }
 
@@ -81,7 +82,10 @@ func OpenPort(ctx context.Context, port int) (*Net, error) {
 	n.set = func(e *webrtc.SettingEngine) { e.SetICEUDPMux(mux) }
 	c, stop := context.WithTimeout(ctx, 10*time.Second)
 	defer stop()
-	rs, locs := routers(c)
+	rs, locs, err := routers(c)
+	if len(rs) == 0 && err != nil {
+		log.Print(err)
+	}
 	err = errors.New("没有找到支持自动开端口（UPnP）的路由器")
 	for i, r := range rs {
 		var me, ext string
